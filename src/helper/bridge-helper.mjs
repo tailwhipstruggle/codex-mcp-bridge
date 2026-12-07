@@ -20,6 +20,8 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { discoverAppToolsPipe as discover, callToolRaw } from './core/pipe-client.mjs';
 import { connectAppServer } from './core/ws-client.mjs';
+import { AppServerSession } from './core/session.mjs';
+import { timingSafeEqual } from 'node:crypto';
 import { rolloutSummary, textOf } from './core/rollout.mjs';
 import { checkinViaPipe, checkinViaServer, checkoutViaServer, writerLockExists } from './core/handover.mjs';
 
@@ -73,16 +75,37 @@ async function sharedTool(args, fn) {
   } finally { ws.close(); }
 }
 
+// Operator authorization for real-thread operations (2026-12-07
+// security review fix): allowReal alone is just a caller-supplied
+// flag, so it is honored only together with the operator token. The
+// token lives in this deployment directory (operator-token.txt,
+// ACL-restricted, value never printed); the MCP server forwards it
+// from its own process environment — set by the bridge CLI from the
+// operator's local token file — never from tool-call arguments.
+let operatorTokenCache;
+async function operatorOk(args) {
+  if (args.allowReal !== true || !args.operatorToken) return false;
+  if (operatorTokenCache === undefined) {
+    try {
+      operatorTokenCache = (await readFile(join(homedir(), 'codex-mcp-bridge', 'operator-token.txt'), 'utf8')).trim();
+    } catch { operatorTokenCache = null; }
+  }
+  if (!operatorTokenCache) return false;
+  const a = Buffer.from(String(args.operatorToken));
+  const b = Buffer.from(operatorTokenCache);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 // Guard for the handover ops (check-in / check-out). Handover changes a
 // thread's archive flag and writer ownership, never its content. Like
 // the other mutating ops it is restricted to registered bridge test
-// threads — unless the caller passes allowReal: true, which the bridge
-// CLI only sets behind its explicit --real flag for operations the user
-// has directed on a real thread (e.g. unblocking a keeper-held chat).
+// threads — unless the caller passes allowReal: true WITH a valid
+// operator token, for operations the user has directed on a real
+// thread (e.g. unblocking a keeper-held chat).
 async function handoverGuard(args) {
   const threadId = String(args.threadId || '');
   if (!UUID_RE.test(threadId)) throw new Error('thread_id_required: valid UUID');
-  if (args.allowReal === true) return threadId;
+  if (await operatorOk(args)) return threadId;
   const regPath = join(homedir(), 'codex-mcp-bridge', 'test-threads.json');
   let reg = [];
   try { reg = JSON.parse(await readFile(regPath, 'utf8')); } catch {}
@@ -90,6 +113,16 @@ async function handoverGuard(args) {
     throw new Error('handover refused: not a registered bridge test thread (pass allowReal via the CLI --real flag for a operator-directed real thread)');
   }
   return threadId;
+}
+
+// Newest agentMessage text on a thread (bounded), or null.
+async function lastAgentText(ws, threadId) {
+  const read = await ws.call('thread/read', { threadId, includeTurns: true }, 30_000).catch(() => null);
+  const turns = read?.thread?.turns ?? [];
+  const last = turns[turns.length - 1];
+  const texts = (last?.items ?? []).filter((i) => i.type === 'agentMessage').map((i) => i.text || '');
+  const joined = texts.join(' ').trim();
+  return joined ? joined.slice(0, 2000) : null;
 }
 
 // ---------- ops ----------
@@ -209,10 +242,11 @@ const ops = {
     const regPath = join(homedir(), 'codex-mcp-bridge', 'test-threads.json');
     let reg = [];
     try { reg = JSON.parse(await readFile(regPath, 'utf8')); } catch {}
-    // allowReal (CLI --real only) lifts the registry guard for a send
-    // the user has explicitly directed at a named real thread — same
-    // pattern as the handover guard. Normal MCP use stays test-only.
-    if (args.allowReal !== true && !reg.some((t) => t.threadId === threadId)) {
+    // allowReal + a valid operator token (CLI --real only) lifts the
+    // registry guard for a send the user has explicitly directed at
+    // a named real thread — same pattern as the handover guard.
+    // Normal MCP use stays test-only.
+    if (!(await operatorOk(args)) && !reg.some((t) => t.threadId === threadId)) {
       throw new Error('send_message refused: thread is not a registered bridge test thread');
     }
     const { client, pipeName } = await discover();
@@ -319,6 +353,48 @@ const ops = {
     const newest = Array.isArray(turns?.data) ? turns.data[0] : null;
     return { interrupted: true, turn: newest ? { id: newest.id, status: newest.status } : null };
   }); },
+
+  // Send-and-wait on the shared server: resume, start a turn, and
+  // learn of its completion from the turn/completed notification via
+  // the core AppServerSession — correlated by turn ID, never inferred
+  // from turn counts. If the session's inactivity watchdog fires, the
+  // outcome is read back with thread/read and the ack says
+  // 'state-check' so the caller knows the event was not observed.
+  async shared_send_wait(args) {
+    const threadId = await handoverGuard(args);
+    const prompt = String(args.prompt || '');
+    if (!prompt) throw new Error('shared_send_wait refused: prompt required');
+    const timeoutMs = Math.min(Math.max(Number(args.timeoutMs) || 240_000, 10_000), 900_000);
+    const { ws } = await sharedConnect();
+    const session = new AppServerSession(ws);
+    try {
+      try {
+        await ws.call('thread/resume', { threadId, excludeTurns: true }, 30_000);
+      } catch (e) {
+        const loaded = await ws.call('thread/loaded/list', {}).catch(() => null);
+        if (!Array.isArray(loaded?.data) || !loaded.data.includes(threadId)) throw e;
+      }
+      const turn = await session.startTurn(threadId, [{ type: 'text', text: prompt, text_elements: [] }]);
+      const base = { threadId, turnId: turn?.id ?? null };
+      try {
+        const done = await session.waitForTurn(threadId, { turnId: turn?.id, timeoutMs, inactivityMs: 90_000 });
+        const reply = await lastAgentText(ws, threadId);
+        return { ...base, status: done.status, ack: 'event', reply };
+      } catch (e) {
+        if (e.message === 'session_watchdog_inactivity') {
+          const read = await ws.call('thread/read', { threadId, includeTurns: true }, 30_000).catch(() => null);
+          const turns = read?.thread?.turns ?? [];
+          const mine = turns.find((t) => t.id === turn?.id) ?? turns[turns.length - 1] ?? null;
+          const reply = await lastAgentText(ws, threadId);
+          return { ...base, status: mine?.status ?? 'unknown', ack: 'state-check', note: 'inactivity watchdog fired; outcome from thread/read, completion event not observed', reply };
+        }
+        if (e.message === 'session_wait_timeout') {
+          return { ...base, status: 'unknown', ack: 'timeout', note: 'turn did not complete within the wait budget; it may still finish — check the thread' };
+        }
+        throw e;
+      }
+    } finally { ws.close(); }
+  },
 
   // Context compaction on the shared server (thread/compact/start).
   // Async server-side: completion lands as a `compacted` record in the

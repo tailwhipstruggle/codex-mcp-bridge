@@ -12,14 +12,31 @@
 import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { appendFileSync, readFileSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import readline from 'node:readline';
+import { Ledger } from './ledger.mjs';
 
 const PROJECT_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SSH_SCRIPT = join(PROJECT_ROOT, 'scripts', 'host-ssh.sh');
 const REMOTE_HELPER = 'codex-mcp-bridge\\bridge-helper.mjs';
 const CALL_TIMEOUT_MS = 90_000;
+
+// Operator authorization (2026-12-07 security review fix): real-thread
+// operations (allowReal) are authorized by THIS process's environment,
+// never by tool-call arguments. The bridge CLI sets
+// BRIDGE_OPERATOR_TOKEN from the operator's local token file when the
+// operator passes --real; the matching token lives on the Windows
+// host next to the helper, which verifies it before honoring
+// allowReal. A caller-supplied operatorToken argument is always
+// discarded.
+const OPERATOR_TOKEN = process.env.BRIDGE_OPERATOR_TOKEN || null;
+
+function helperArgs(args) {
+  const out = { ...(args || {}) };
+  delete out.operatorToken;
+  if (out.allowReal === true && OPERATOR_TOKEN) out.operatorToken = OPERATOR_TOKEN;
+  return out;
+}
 
 const TOOLS = [
   {
@@ -77,6 +94,21 @@ const TOOLS = [
         threadId: { type: 'string', description: 'Registered bridge test thread UUID' },
         message: { type: 'string', description: 'Message text to send' },
         idempotencyKey: { type: 'string', description: 'Unique key for this send (min 8 chars)' },
+      },
+      required: ['threadId', 'message', 'idempotencyKey'],
+    },
+  },
+  {
+    name: 'codex_send_and_wait',
+    description: 'Send a message to a thread on the shared app-server (Route B) and wait for the turn to finish, learning of completion from the turn/completed event (core AppServerSession), correlated by turn ID — not inferred from turn counts. Returns the delivery ack: ack=event (the completion notification was observed), ack=state-check (the inactivity watchdog fired and the outcome comes from a thread read), or ack=timeout. Same reserve-before-dispatch idempotency as codex_send_message. Registered test threads only, unless allowReal is set for an operator-directed real thread. Requires the shared endpoint to be running.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        threadId: { type: 'string', description: 'Thread UUID (registered test thread, or a real thread with allowReal)' },
+        message: { type: 'string', description: 'Message text to send' },
+        idempotencyKey: { type: 'string', description: 'Unique key for this send (min 8 chars)' },
+        timeoutMs: { type: 'number', description: 'Overall wait budget in ms (default 240000)' },
+        allowReal: { type: 'boolean', description: 'Must be true to act on a non-test thread (operator-directed operations only)' },
       },
       required: ['threadId', 'message', 'idempotencyKey'],
     },
@@ -199,25 +231,12 @@ const TOOL_TO_OP = {
 };
 
 // ---------- idempotency ledger (Milestone 4) ----------
-// Append-only JSONL at hidden_files/bridge-ledger.jsonl. Mutating calls
-// reserve their idempotency key BEFORE dispatch (donor pattern:
-// request-replay.ts, "reserve before dispatch"). A repeated key returns
-// the recorded outcome and never re-dispatches; a key left in
-// reserved/unknown state is reported, not retried blindly.
-const LEDGER = join(PROJECT_ROOT, 'hidden_files', 'bridge-ledger.jsonl');
-
-function ledgerAppend(entry) {
-  appendFileSync(LEDGER, JSON.stringify({ ts: new Date().toISOString(), ...entry }) + '\n');
-}
-function ledgerByKey() {
-  const map = new Map();
-  if (!existsSync(LEDGER)) return map;
-  for (const line of readFileSync(LEDGER, 'utf8').split('\n')) {
-    if (!line.trim()) continue;
-    try { const e = JSON.parse(line); if (e.request_id) map.set(e.request_id, e); } catch {}
-  }
-  return map;
-}
+// Append-only JSONL at hidden_files/bridge-ledger.jsonl, via
+// ledger.mjs: the check-and-reserve step is atomic across processes
+// (exclusive lock file), so concurrent bridge invocations cannot
+// double-dispatch under one key.
+const ledger = new Ledger(join(PROJECT_ROOT, 'hidden_files', 'bridge-ledger.jsonl'));
+const ledgerAppend = (entry) => ledger.append(entry);
 
 async function sendMessageIdempotent(args) {
   const threadId = String(args.threadId || '');
@@ -226,8 +245,8 @@ async function sendMessageIdempotent(args) {
   if (!threadId || !message) throw new Error('threadId and message are required');
   if (key.length < 8) throw new Error('idempotencyKey (min 8 chars) is required for send_message');
   const hash = createHash('sha256').update(threadId + '\n' + message).digest('hex');
-  const existing = ledgerByKey().get(key);
-  if (existing) {
+  const { reserved, existing } = ledger.tryReserve(key, { tool: 'codex_send_message', thread_id: threadId, message_sha256: hash });
+  if (!reserved) {
     if (existing.message_sha256 !== hash) {
       return { duplicate: true, conflict: true, recorded: existing, note: 'idempotency key already used with a different thread/message — not resent' };
     }
@@ -235,7 +254,6 @@ async function sendMessageIdempotent(args) {
       ? 'already dispatched under this key — recorded outcome returned, NOT resent'
       : 'previous attempt under this key ended in state ' + existing.state + ' — not resent; resolve via codex_read_thread' };
   }
-  ledgerAppend({ request_id: key, tool: 'codex_send_message', thread_id: threadId, message_sha256: hash, state: 'reserved' });
   // Baseline for verification. NOTE (learned in T3, 2026-12-07): the
   // pipe's read_thread does not expose user-message text for these
   // threads, so verification must NOT search for the message text.
@@ -248,7 +266,7 @@ async function sendMessageIdempotent(args) {
   } catch {}
   let dispatch;
   try {
-    dispatch = await runHelper('send_message', { threadId, prompt: message, allowReal: args.allowReal === true });
+    dispatch = await runHelper('send_message', helperArgs({ threadId, prompt: message, allowReal: args.allowReal === true }));
   } catch (e) {
     ledgerAppend({ request_id: key, tool: 'codex_send_message', thread_id: threadId, message_sha256: hash, state: 'unknown', error: String(e.message || e) });
     return { dispatched: null, state: 'unknown', note: 'helper call failed after reservation; outcome unknown — check the thread before any retry' };
@@ -276,11 +294,48 @@ async function sendMessageIdempotent(args) {
   return { dispatched: true, verified, state: verified ? 'verified' : 'dispatched', evidence };
 }
 
-function runHelper(op, args) {
+// Send-and-wait (Route B): same ledger discipline as send_message,
+// but the helper holds a core AppServerSession for the turn's life
+// and the delivery ack is the turn/completed event correlated by
+// turn ID (or the watchdog's state-check fallback).
+async function sendAndWaitIdempotent(args) {
+  const threadId = String(args.threadId || '');
+  const message = String(args.message || '');
+  const key = String(args.idempotencyKey || '');
+  if (!threadId || !message) throw new Error('threadId and message are required');
+  if (key.length < 8) throw new Error('idempotencyKey (min 8 chars) is required for send_and_wait');
+  const timeoutMs = Math.min(Math.max(Number(args.timeoutMs) || 240_000, 10_000), 900_000);
+  const hash = createHash('sha256').update(threadId + '\n' + message).digest('hex');
+  const { reserved, existing } = ledger.tryReserve(key, { tool: 'codex_send_and_wait', thread_id: threadId, message_sha256: hash });
+  if (!reserved) {
+    if (existing.message_sha256 !== hash) {
+      return { duplicate: true, conflict: true, recorded: existing, note: 'idempotency key already used with a different thread/message — not resent' };
+    }
+    return { duplicate: true, recorded: existing, note: 'already dispatched under this key — recorded outcome returned, NOT resent' };
+  }
+  let dispatch;
+  try {
+    dispatch = await runHelper('shared_send_wait', helperArgs({ threadId, prompt: message, timeoutMs, allowReal: args.allowReal === true }), timeoutMs + 60_000);
+  } catch (e) {
+    ledgerAppend({ request_id: key, tool: 'codex_send_and_wait', thread_id: threadId, message_sha256: hash, state: 'unknown', error: String(e.message || e) });
+    return { dispatched: null, state: 'unknown', note: 'helper call failed after reservation; outcome unknown — check the thread before any retry' };
+  }
+  if (!dispatch.ok) {
+    const refused = String(dispatch.error || '').includes('refused');
+    ledgerAppend({ request_id: key, tool: 'codex_send_and_wait', thread_id: threadId, message_sha256: hash, state: refused ? 'refused' : 'unknown', error: dispatch.error });
+    return { dispatched: false, state: refused ? 'refused' : 'unknown', error: dispatch.error };
+  }
+  const data = dispatch.data || {};
+  const verified = data.ack === 'event' && data.status === 'completed';
+  ledgerAppend({ request_id: key, tool: 'codex_send_and_wait', thread_id: threadId, message_sha256: hash, state: verified ? 'verified' : 'dispatched', evidence: data });
+  return { dispatched: true, verified, state: verified ? 'verified' : 'dispatched', ...data };
+}
+
+function runHelper(op, args, timeoutMs = CALL_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     const child = spawn(SSH_SCRIPT, [`node ${REMOTE_HELPER} ${op}`], { stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '', err = '';
-    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('helper call timed out')); }, CALL_TIMEOUT_MS);
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('helper call timed out')); }, timeoutMs);
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { err += d; });
     child.on('error', (e) => { clearTimeout(timer); reject(e); });
@@ -320,9 +375,11 @@ async function handle(msg) {
     case 'tools/call': {
       const name = msg.params?.name;
       const toolArgs = msg.params.arguments || {};
-      if (name === 'codex_send_message') {
+      if (name === 'codex_send_message' || name === 'codex_send_and_wait') {
         try {
-          const outcome = await sendMessageIdempotent(toolArgs);
+          const outcome = name === 'codex_send_message'
+            ? await sendMessageIdempotent(toolArgs)
+            : await sendAndWaitIdempotent(toolArgs);
           reply(msg.id, { content: [{ type: 'text', text: JSON.stringify(outcome, null, 1) }], structuredContent: outcome, isError: false });
         } catch (e) {
           reply(msg.id, { content: [{ type: 'text', text: 'bridge error: ' + String(e.message || e) }], isError: true });
@@ -332,7 +389,7 @@ async function handle(msg) {
       const op = name === 'codex_create_test_thread' ? 'create_thread' : TOOL_TO_OP[name];
       if (!op) { replyError(msg.id, -32602, 'unknown tool: ' + name); return; }
       try {
-        const result = await runHelper(op, toolArgs);
+        const result = await runHelper(op, helperArgs(toolArgs));
         reply(msg.id, {
           content: [{ type: 'text', text: JSON.stringify(result.data ?? result, null, 1) }],
           structuredContent: result.data ?? {},

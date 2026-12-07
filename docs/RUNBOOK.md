@@ -93,9 +93,22 @@ that fail legibly with "not materialized yet".
   `%USERPROFILE%\codex-mcp-bridge\test-threads.json`.
 - Sends from the MCP server additionally require an idempotency key
   (≥8 chars), reserved in the ledger **before** dispatch.
+- Real-thread operations (`allowReal`, CLI `--real`) additionally
+  require the **operator token**: the helper verifies
+  `args.operatorToken` against `%USERPROFILE%\codex-mcp-bridge\operator-token.txt`
+  (ACL-restricted). The server forwards the token only from its own
+  environment (`BRIDGE_OPERATOR_TOKEN`, set by the CLI from
+  `hidden_files/operator-token.txt`); a token supplied as a tool
+  argument is always discarded. No token in the chain → the helper
+  refuses, which is the safe direction.
 
 ## Idempotency discipline
 
+- The ledger's check-and-reserve is **atomic across processes**
+  (exclusive lock file in `src/server/ledger.mjs`): two bridge
+  invocations racing one key produce exactly one dispatch; the
+  loser gets the recorded outcome. Unit + cross-process race tests
+  live in `tests/ledger.test.mjs` (`node --test tests/ledger.test.mjs`).
 - Same key + same message → recorded outcome returned, **never**
   resent, whatever state the key is in.
 - Key in `reserved`/`unknown` (e.g. SSH dropped mid-send): do **not**
@@ -108,6 +121,16 @@ that fail legibly with "not materialized yet".
 - `dispatched` with `afterTurns = baseline + 1` means delivered even if
   the verification read raced the turn's completion (seen in T6-A);
   confirm content on the next read.
+
+## Delivery acks (Route B send-and-wait)
+
+`codex_send_and_wait` (CLI: `send-wait`) starts a turn on the shared
+server and waits on a core `AppServerSession`: the ack is the
+`turn/completed` event correlated by turn ID. Ack values: `event`
+(observed), `state-check` (the inactivity watchdog fired; outcome
+read back via `thread/read`), `timeout` (no completion inside the
+budget; the turn may still finish). Under the same ledger discipline
+as `codex_send_message`.
 
 ## Failure signatures (all verified in T6)
 

@@ -11,6 +11,9 @@
 //   node scripts/bridge-cli.mjs status <threadId>           (Route B shared status)
 //   node scripts/bridge-cli.mjs create-test                 (Route A test thread, pipe)
 //   node scripts/bridge-cli.mjs send <threadId> <idemKey> <prompt...>
+//   node scripts/bridge-cli.mjs send-wait <threadId> <idemKey> <prompt...> [--real]
+//        (Route B: send on the shared server and wait for the
+//        turn/completed event ack; needs the shared endpoint running)
 //   node scripts/bridge-cli.mjs create-shared               (Route B thread on shared server)
 //   node scripts/bridge-cli.mjs start <threadId> <prompt...>
 //   node scripts/bridge-cli.mjs steer <threadId> <turnId> <text...>
@@ -24,6 +27,7 @@
 import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const [cmd, ...rest] = process.argv.slice(2);
@@ -36,6 +40,7 @@ const COMMANDS = {
   status: () => ['codex_shared_status', { threadId: rest[0] }],
   'create-test': () => ['codex_create_test_thread', { title: '[MCP-BRIDGE TEST] cli', prompt: joinRest(0) || 'Reply with exactly: CLI-READY' }],
   send: () => ['codex_send_message', { threadId: rest[0], idempotencyKey: rest[1], message: rest.slice(2).filter((a) => a !== '--real').join(' '), allowReal: rest.includes('--real') }],
+  'send-wait': () => ['codex_send_and_wait', { threadId: rest[0], idempotencyKey: rest[1], message: rest.slice(2).filter((a) => a !== '--real').join(' '), allowReal: rest.includes('--real') }],
   'create-shared': () => ['codex_create_shared_thread', {}],
   start: () => ['codex_start_turn', { threadId: rest[0], prompt: joinRest(1) }],
   steer: () => ['codex_steer_turn', { threadId: rest[0], expectedTurnId: rest[1], message: joinRest(2) }],
@@ -52,7 +57,21 @@ if (!COMMANDS[cmd]) {
 }
 const [toolName, args] = COMMANDS[cmd]();
 
-const srv = spawn('node', [join(root, 'src/server/mcp-server.mjs')], { stdio: ['pipe', 'pipe', 'inherit'] });
+// Operator authorization: with --real, the operator token is read
+// from the local (never published) token file and passed to the
+// server through its ENVIRONMENT — the server's only trusted source
+// for it. Without the file, --real operations will be refused by the
+// helper, which is the safe direction.
+const env = { ...process.env };
+if (args.allowReal === true) {
+  try {
+    env.BRIDGE_OPERATOR_TOKEN = readFileSync(join(root, 'hidden_files', 'operator-token.txt'), 'utf8').trim();
+  } catch {
+    console.error('warning: --real given but hidden_files/operator-token.txt is unreadable; the helper will refuse real-thread operations');
+  }
+}
+
+const srv = spawn('node', [join(root, 'src/server/mcp-server.mjs')], { stdio: ['pipe', 'pipe', 'inherit'], env });
 let buf = ''; const waiters = new Map(); let nid = 0;
 srv.stdout.on('data', (c) => {
   buf += c; let i;
