@@ -8,7 +8,7 @@ installed; no model turns ran; no thread was touched.
 
 - Generated on the Windows host by `scripts/gen-token.mjs` (Node crypto, 32 random
   bytes → 64 hex chars) and written to
-  `C:\Users\<user>\codex-mcp-bridge\ws-token.txt`.
+  `%USERPROFILE%\codex-mcp-bridge\ws-token.txt`.
 - The value was never printed, logged, or copied off the Windows host — only its
   length (64) and path were reported.
 - ACL tightened: inheritance removed, only `small:(R,W)` granted
@@ -30,7 +30,7 @@ Two launch attempts are part of the record:
    `run-shared-server.cmd`, which runs:
 
    ```
-   codex app-server --listen ws://127.0.0.1:39177 --ws-auth capability-token --ws-token-file C:\Users\<user>\codex-mcp-bridge\ws-token.txt
+   codex app-server --listen ws://127.0.0.1:39177 --ws-auth capability-token --ws-token-file %USERPROFILE%\codex-mcp-bridge\ws-token.txt
    ```
 
    (`wmic` no longer exists on Windows build 26200, hence the CIM route
@@ -59,7 +59,7 @@ in-process on the Windows host and never leaves it):
   verified.
 - `initialize` → server replied: userAgent
   `codex-mcp-bridge/0.172.0 (Windows 10.0.26200; x86_64)`,
-  **codexHome `C:\Users\<user>\.codex`** (the shared store, as designed),
+  **codexHome `%USERPROFILE%\.codex`** (the shared store, as designed),
   platform windows.
 - `thread/loaded/list` → `{data: [], nextCursor: null}` — no threads
   loaded on the shared server yet, exactly as expected: Desktop threads

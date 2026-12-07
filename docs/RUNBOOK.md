@@ -35,7 +35,7 @@ evidence lives in the `docs/REPORT-*.md` files.
 Start (from the VM, over SSH):
 
 ```
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\<user>\codex-mcp-bridge\start-shared-server.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\codex-mcp-bridge\start-shared-server.ps1
 netstat -ano -p TCP | findstr "39177"   :: expect LISTENING
 ```
 

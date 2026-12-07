@@ -73,14 +73,14 @@ On-demand only, loopback only, killed after the test. No scheduled
 task, no startup item, no persistence.
 
 1. **Token:** generate 64 hex chars with Node's crypto on the Windows host, write
-   to `C:\Users\<user>\codex-mcp-bridge\ws-token.txt` (the bridge's own
+   to `%USERPROFILE%\codex-mcp-bridge\ws-token.txt` (the bridge's own
    directory, alongside the helper). The value is never printed, logged,
    or copied off the Windows host. The helper reads it in-process, as designed.
 2. **Start** (detached, WMI pattern from the verified the Windows host recipe;
    logs to `codex-mcp-bridge\app-server.log`):
 
    ```
-   codex app-server --listen ws://127.0.0.1:39177 --ws-auth capability-token --ws-token-file C:\Users\<user>\codex-mcp-bridge\ws-token.txt
+   codex app-server --listen ws://127.0.0.1:39177 --ws-auth capability-token --ws-token-file %USERPROFILE%\codex-mcp-bridge\ws-token.txt
    ```
 
    Port 39177 is arbitrary and was free at check time; it is re-checked
