@@ -121,6 +121,18 @@ const TOOLS = [
     },
   },
   {
+    name: 'codex_compact_shared_thread',
+    description: 'Start context compaction (thread/compact/start) for a thread resumed on the shared app-server. Compaction runs async server-side; completion appears as a compacted record in the rollout. Registered test threads only, unless allowReal is set for a operator-directed real thread.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        threadId: { type: 'string', description: 'Thread UUID' },
+        allowReal: { type: 'boolean', description: 'Must be true to act on a non-test thread (operator-directed operations only)' },
+      },
+      required: ['threadId'],
+    },
+  },
+  {
     name: 'codex_interrupt_turn',
     description: 'Interrupt a running shared-server turn on a registered bridge test thread. Requires the shared endpoint to be running.',
     inputSchema: {
@@ -183,6 +195,7 @@ const TOOL_TO_OP = {
   codex_handover_checkin_desktop: 'handover_checkin_desktop',
   codex_handover_checkin_shared: 'handover_checkin_shared',
   codex_handover_checkout_shared: 'handover_checkout_shared',
+  codex_compact_shared_thread: 'shared_compact',
 };
 
 // ---------- idempotency ledger (Milestone 4) ----------

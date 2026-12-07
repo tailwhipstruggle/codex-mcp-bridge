@@ -43,6 +43,7 @@ const COMMANDS = {
   'checkin-desktop': () => ['codex_handover_checkin_desktop', { threadId: rest[0], allowReal: rest.includes('--real') }],
   'checkin-shared': () => ['codex_handover_checkin_shared', { threadId: rest[0], allowReal: rest.includes('--real') }],
   'checkout-shared': () => ['codex_handover_checkout_shared', { threadId: rest[0], allowReal: rest.includes('--real') }],
+  'compact-shared': () => ['codex_compact_shared_thread', { threadId: rest[0], allowReal: rest.includes('--real') }],
 };
 
 if (!COMMANDS[cmd]) {

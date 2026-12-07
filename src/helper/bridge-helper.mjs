@@ -313,6 +313,20 @@ const ops = {
     return { interrupted: true, turn: newest ? { id: newest.id, status: newest.status } : null };
   }); },
 
+  // Context compaction on the shared server (thread/compact/start).
+  // Async server-side: completion lands as a `compacted` record in the
+  // rollout; callers verify there. Guarded like the handover ops
+  // (test threads, or allowReal for operator-directed real threads).
+  async shared_compact(args) {
+    const threadId = await handoverGuard(args);
+    const { ws } = await sharedConnect();
+    try {
+      await ws.call('thread/resume', { threadId, excludeTurns: true }, 30_000);
+      await ws.call('thread/compact/start', { threadId }, 30_000);
+      return { compactStarted: true };
+    } finally { ws.close(); }
+  },
+
   // Handover (core v0.3.0): check a Desktop-held thread IN through the
   // pipe — archive releases Desktop's writer (lock file disappears),
   // unarchive clears the flag without re-loading. The thread is then
