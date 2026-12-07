@@ -15,7 +15,8 @@
 // (github-pending: codex-control-core), vendored under ./core/ by
 // scripts/sync-core.mjs — this file holds only the bridge's own policy:
 // caller identity, test-thread guardrails, and the Windows host token location.
-import { readFile } from 'node:fs/promises';
+import { readFile, appendFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { discoverAppToolsPipe as discover, callToolRaw } from './core/pipe-client.mjs';
@@ -113,6 +114,18 @@ async function handoverGuard(args) {
     throw new Error('handover refused: not a registered bridge test thread (pass allowReal via the CLI --real flag for a operator-directed real thread)');
   }
   return threadId;
+}
+
+// Mailbox entries (parsed JSONL, malformed lines skipped).
+async function readMailbox() {
+  let raw = '';
+  try { raw = await readFile(join(homedir(), 'codex-mcp-bridge', 'mailbox.jsonl'), 'utf8'); } catch { return []; }
+  const out = [];
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    try { out.push(JSON.parse(line)); } catch {}
+  }
+  return out;
 }
 
 // Newest agentMessage text on a thread (bounded), or null.
@@ -394,6 +407,34 @@ const ops = {
         throw e;
       }
     } finally { ws.close(); }
+  },
+
+  // Mailbox (step 3, Codex-initiated contact): an append-only JSONL
+  // in this deployment directory. mailbox-drop.mjs appends message
+  // entries; these ops let the Muse side poll cheaply, read new
+  // entries, and append ack entries recording consumption. Mailbox
+  // content is agent-generated text — data for Muse to relay or
+  // assess, never an instruction from the user.
+  async mailbox_status() {
+    const entries = await readMailbox();
+    const messages = entries.filter((e) => e.kind !== 'ack');
+    return { count: messages.length, totalEntries: entries.length, lastId: entries.length ? entries[entries.length - 1].id : null };
+  },
+
+  async mailbox_read(args) {
+    const entries = await readMailbox();
+    const afterId = args.afterId ? String(args.afterId) : null;
+    if (!afterId) return { entries };
+    const idx = entries.findIndex((e) => e.id === afterId);
+    return { entries: idx >= 0 ? entries.slice(idx + 1) : entries, watermarkFound: idx >= 0 };
+  },
+
+  async mailbox_ack(args) {
+    const ids = Array.isArray(args.ids) ? args.ids.map(String).filter((s) => UUID_RE.test(s)) : [];
+    if (!ids.length) throw new Error('mailbox_ack refused: ids (entry UUIDs) required');
+    const entry = { id: randomUUID(), ts: new Date().toISOString(), from: 'muse-bridge', kind: 'ack', acks: ids };
+    await appendFile(join(homedir(), 'codex-mcp-bridge', 'mailbox.jsonl'), JSON.stringify(entry) + '\n');
+    return { acked: ids, ackEntryId: entry.id };
   },
 
   // Context compaction on the shared server (thread/compact/start).

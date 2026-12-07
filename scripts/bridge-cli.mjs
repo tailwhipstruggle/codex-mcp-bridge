@@ -49,6 +49,9 @@ const COMMANDS = {
   'checkin-shared': () => ['codex_handover_checkin_shared', { threadId: rest[0], allowReal: rest.includes('--real') }],
   'checkout-shared': () => ['codex_handover_checkout_shared', { threadId: rest[0], allowReal: rest.includes('--real') }],
   'compact-shared': () => ['codex_compact_shared_thread', { threadId: rest[0], allowReal: rest.includes('--real') }],
+  'mailbox-status': () => ['codex_mailbox_status', {}],
+  'mailbox-read': () => ['codex_mailbox_read', rest[0] ? { afterId: rest[0] } : {}],
+  'mailbox-ack': () => ['codex_mailbox_ack', { ids: rest }],
 };
 
 if (!COMMANDS[cmd]) {
