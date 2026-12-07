@@ -1,0 +1,113 @@
+# Codex MCP Bridge — Runbook
+
+Operating notes for the bridge as built and verified 2026-12-07
+(milestones 1–5, T6 drills, T7 costs). Source of truth for procedures;
+evidence lives in the `docs/REPORT-*.md` files.
+
+## Components
+
+- **MCP server** (Muse's VM): `src/server/mcp-server.mjs`, stdio,
+  dependency-free. Not yet registered in Muse's MCP config — run
+  manually or via `tests/mcp-client.mjs`.
+- **Helper** (the Windows host): `src/helper/bridge-helper.mjs`, deployed to
+  `%USERPROFILE%\codex-mcp-bridge\bridge-helper.mjs`. One op per call,
+  args as JSON on stdin, one JSON object out.
+- **Transport to the Windows host:** `scripts/the Windows host-ssh.sh` / `the Windows host-scp.sh`
+  (runtime proxy, port 3130 via socat; credentials from the
+  environment, never printed or stored).
+- **Ledger:** `hidden_files/bridge-ledger.jsonl` (VM side, append-only).
+
+## Routes
+
+- **A — app-tools pipe** (Desktop thread ops): discovery enumerates
+  `\\.\pipe\codex-app-tools-*`, probes `tools/list`, accepts only a
+  host exposing `codex_app.send_message_to_thread`. Pipe names change
+  on every Desktop restart; never hard-code one.
+- **B — shared app-server** (steer/interrupt/start on shared-server
+  turns): on-demand only, see below.
+- **C — rollout tail** (`%USERPROFILE%\.codex\sessions\...\*.jsonl`):
+  read-only; works with Desktop closed; the verifier of record.
+  Turn count = `turn_context` records (length, not mtime, is the
+  growth signal).
+
+## Shared app-server lifecycle (on-demand; nothing persistent)
+
+Start (from the VM, over SSH):
+
+```
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\<user>\codex-mcp-bridge\start-shared-server.ps1
+netstat -ano -p TCP | findstr "39177"   :: expect LISTENING
+```
+
+This WMI-creates `run-shared-server.cmd`, which runs stock
+`codex app-server --listen ws://127.0.0.1:39177 --ws-auth
+capability-token --ws-token-file %USERPROFILE%\codex-mcp-bridge\ws-token.txt`.
+Logs: `app-server.log` / `app-server.err.log` in the same directory.
+
+Stop: `taskkill /F /T /PID <wmi-created pid>` (the PID printed by the
+start script), then re-check netstat — only TIME_WAIT remnants should
+remain.
+
+Do **not** start it with a Node detached spawn or plain SSH background:
+children of the SSH session die when it closes (learned in the probe
+milestone). WMI `Win32_Process.Create` is the working pattern; `wmic`
+no longer exists on this Windows build.
+
+Token: `%USERPROFILE%\codex-mcp-bridge\ws-token.txt`, 64 hex chars,
+ACL'd to the user's user only. The value is never printed, logged, or
+copied off the Windows host; the helper reads it in-process. Regenerate with
+`scripts/gen-token.mjs` on the Windows host if rotation is ever wanted (then
+restart the server).
+
+## Guardrails (enforced in the helper, on the Windows host)
+
+- `create_thread`: projectless only, title must start with
+  `[MCP-BRIDGE TEST`.
+- `send_message` / `shared_t5`: only thread IDs registered in
+  `%USERPROFILE%\codex-mcp-bridge\test-threads.json`.
+- Sends from the MCP server additionally require an idempotency key
+  (≥8 chars), reserved in the ledger **before** dispatch.
+
+## Idempotency discipline
+
+- Same key + same message → recorded outcome returned, **never**
+  resent, whatever state the key is in.
+- Key in `reserved`/`unknown` (e.g. SSH dropped mid-send): do **not**
+  blind-retry. Resolve by state check first — rollout turn count and
+  the newest turn's status/content via `codex_read_thread` /
+  `codex_read_rollout`:
+  - Delivery absent → send under a **new** key.
+  - Delivery present → append a corrective ledger entry marking the
+    key `verified`; never resend.
+- `dispatched` with `afterTurns = baseline + 1` means delivered even if
+  the verification read raced the turn's completion (seen in T6-A);
+  confirm content on the next read.
+
+## Failure signatures (all verified in T6)
+
+| Symptom | Meaning | Action |
+|---|---|---|
+| `desktop_tool_unavailable:<tool>` | Desktop closed or pipe gone | Route C reads still work; retry pipe ops when Desktop is back |
+| `connect ECONNREFUSED 127.0.0.1:39177` | Shared server not running | Start it (above) if steering is intended |
+| `ws upgrade refused: HTTP/1.1 401 Unauthorized` | Token mismatch | Check token file exists; regenerate only with the user's word |
+| Steer error `expected active turn id X but found Y` | Stale turn ID | Re-read the live turn (`thread/turns/list`) and steer with the fresh ID |
+| `shared_app_server_existing_writer` (fork's term) | Desktop backend is running a turn in that thread | Wait for it to finish; steering applies to shared-server turns |
+
+## Costs (T7, the Windows host's loaded config)
+
+- Read/list/status/rollout calls: **0 model tokens**, ~1–4 s each.
+- A send turn: ~22.5K input on a fresh thread, ~48K on a thread with
+  several turns of history (86% cached). History dominates — prefer
+  fresh threads for one-shot delegations.
+- Steering costs the turn's full context again; batch steers.
+
+## Test hooks (drills only)
+
+- `BRIDGE_PIPE_NAME` env (helper): pin pipe discovery to one name —
+  used with a dead name to simulate Desktop loss.
+- `BRIDGE_TOKEN_FILE` env (helper): alternate token file path — used
+  with a wrong token to prove 401 handling.
+- Verify any helper change is actually deployed before relying on it:
+  `findstr /C:<marker> codex-mcp-bridge\bridge-helper.mjs` on the Windows host.
+  (An edit once "applied" to a nonexistent function name and a drill
+  ran against live code — see REPORT-T6T7 disclosure.)
