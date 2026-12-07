@@ -59,6 +59,32 @@ copied off the Windows host; the helper reads it in-process. Regenerate with
 `scripts/gen-token.mjs` on the Windows host if rotation is ever wanted (then
 restart the server).
 
+## Route B tool surface (MCP)
+
+Five tools wrap the shared server (all require it running; all fail
+cleanly with `ECONNREFUSED` when it is not):
+
+- `codex_create_shared_thread` — creates a thread **on** the shared
+  server (`thread/start`). This is the reliable Route B workflow:
+  server-born threads have no Desktop-backend writer.
+- `codex_shared_status` — loaded? thread status, active/newest turn.
+- `codex_start_turn` — start a turn (consumes usage).
+- `codex_steer_turn` — mid-turn steer; `expectedTurnId` must equal the
+  live turn id or the server refuses (verbatim mismatch error).
+- `codex_interrupt_turn` — interrupt a running turn.
+
+**The writer rule (learned in the MCP-wrap acceptance, 2026-12-07):**
+`thread/resume` of a *Desktop-born* thread fails with `already has an
+active writer` while Desktop's backend holds that thread — which is
+the case from creation, and after any pipe `read_thread` (the read
+loads it). T5's resume succeeded only because the Windows host had rebooted and
+the thread was cold. No release was observed within ~6 minutes of
+watching. So: threads you intend to steer should be **born on the
+shared server**; Desktop-born threads are Route A (pipe) citizens —
+send via `codex_send_message`, read via pipe/rollout. A server-born
+thread is not materialized until its first turn: status calls before
+that fail legibly with "not materialized yet".
+
 ## Guardrails (enforced in the helper, on the Windows host)
 
 - `create_thread`: projectless only, title must start with

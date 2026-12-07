@@ -39,6 +39,32 @@ async function sharedConnect() {
   return connectAppServer({ url: SHARED_URL, token, clientName: 'codex-mcp-bridge', clientVersion: '0.1.0' });
 }
 
+// Shared preamble for the Route B tool ops: registry guard, connect,
+// resume (excludeTurns). Throws on any failure; the op wrapper in main
+// renders it as a clean {ok:false, error}.
+async function sharedTool(args, fn) {
+  const threadId = String(args.threadId || '');
+  if (!UUID_RE.test(threadId)) throw new Error('thread_id_required: valid UUID');
+  const regPath = join(homedir(), 'codex-mcp-bridge', 'test-threads.json');
+  let reg = [];
+  try { reg = JSON.parse(await readFile(regPath, 'utf8')); } catch {}
+  if (!reg.some((t) => t.threadId === threadId)) throw new Error('shared op refused: not a registered bridge test thread');
+  const { ws } = await sharedConnect();
+  try {
+    try {
+      await ws.call('thread/resume', { threadId, excludeTurns: true }, 30_000);
+    } catch (e) {
+      // A thread born on this server (thread/start) may have no rollout
+      // file yet, so resume fails with "no rollout found" — but it is
+      // already loaded, which is all resume was for. Proceed then; any
+      // other resume error (e.g. active writer) is real and propagates.
+      const loaded = await ws.call('thread/loaded/list', {}).catch(() => null);
+      if (!Array.isArray(loaded?.data) || !loaded.data.includes(threadId)) throw e;
+    }
+    return await fn(ws, threadId);
+  } finally { ws.close(); }
+}
+
 // ---------- ops ----------
 function statusString(s) { return typeof s === 'string' ? s : (s?.type || 'unknown'); }
 
@@ -90,9 +116,15 @@ const ops = {
         turns: turns.map((turn) => ({
           id: turn.id ?? null, status: turn.status ?? null,
           items: (Array.isArray(turn.items) ? turn.items : []).map((item) => ({
-            type: item.type ?? null, role: item.role ?? null,
+            type: item.type ?? null, role: item.role ?? null, id: item.id ?? null,
+            phase: item.phase ?? null, name: item.name ?? null,
+            // One readable-text field for every item shape: agentMessage
+            // carries .text, userMessage carries .content[], reasoning
+            // carries .summary[] (shape fix, 2026-12-07 — all turns,
+            // Desktop- and shared-server-created alike, use these).
             text: typeof item.text === 'string' ? item.text.slice(0, maxChars)
-              : (Array.isArray(item.content) ? textOf(item.content).slice(0, maxChars) : null),
+              : (Array.isArray(item.content) ? textOf(item.content).slice(0, maxChars)
+                : (Array.isArray(item.summary) ? textOf(item.summary).slice(0, maxChars) : null)),
           })),
         })),
         page: payload?.page ?? null,
@@ -191,6 +223,72 @@ const ops = {
       };
     } finally { ws.close(); }
   },
+
+  // Route B tool ops (MCP wrap, approved 2026-12-07). Same guardrail as
+  // send_message: registered bridge test threads only, enforced here.
+  // Each op connects, resumes the thread onto the shared server
+  // (excludeTurns), performs exactly one action, and disconnects. The
+  // endpoint lifecycle stays manual (docs/RUNBOOK.md); when the server
+  // is down these fail cleanly with ECONNREFUSED.
+  // Create a thread ON the shared server (thread/start). Such threads
+  // are born without a Desktop-backend writer, so the steer/interrupt
+  // ops always apply to them; they live in the shared store and appear
+  // in Desktop like any other thread. Title is set afterwards via the
+  // pipe's set_thread_title if available — thread/start has no title.
+  async shared_create_thread(args) {
+    const { ws } = await sharedConnect();
+    try {
+      const r = await ws.call('thread/start', {}, 30_000);
+      const threadId = r?.thread?.id ?? null;
+      if (threadId) {
+        const regPath = join(homedir(), 'codex-mcp-bridge', 'test-threads.json');
+        let reg = [];
+        try { reg = JSON.parse(await readFile(regPath, 'utf8')); } catch {}
+        reg.push({ threadId, title: '[MCP-BRIDGE TEST shared-server thread]', createdAt: new Date().toISOString(), origin: 'shared-server' });
+        const { writeFile } = await import('node:fs/promises');
+        await writeFile(regPath, JSON.stringify(reg, null, 1));
+      }
+      return { thread: r?.thread ? { id: r.thread.id, status: r.thread.status?.type ?? null, cwd: r.thread.cwd ?? null } : null, resultKeys: r && typeof r === 'object' ? Object.keys(r) : [] };
+    } finally { ws.close(); }
+  },
+
+  async shared_status(args) { return sharedTool(args, async (ws, threadId) => {
+    const loaded = await ws.call('thread/loaded/list', {});
+    const read = await ws.call('thread/read', { threadId });
+    const turns = await ws.call('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
+    const newest = Array.isArray(turns?.data) ? turns.data[0] : null;
+    return {
+      loadedOnSharedServer: Array.isArray(loaded?.data) && loaded.data.includes(threadId),
+      threadStatus: read?.thread?.status?.type ?? null,
+      activeTurn: newest && newest.status === 'inProgress' ? { id: newest.id, status: newest.status } : null,
+      newestTurn: newest ? { id: newest.id, status: newest.status } : null,
+    };
+  }); },
+
+  async shared_start_turn(args) { return sharedTool(args, async (ws, threadId) => {
+    const prompt = String(args.prompt || '');
+    if (!prompt) throw new Error('shared_start_turn refused: prompt required');
+    const r = await ws.call('turn/start', { threadId, input: [{ type: 'text', text: prompt, text_elements: [] }] }, 30_000);
+    return { turn: r?.turn ? { id: r.turn.id, status: r.turn.status } : null };
+  }); },
+
+  async shared_steer(args) { return sharedTool(args, async (ws, threadId) => {
+    const expectedTurnId = String(args.expectedTurnId || '');
+    const message = String(args.message || '');
+    if (!UUID_RE.test(expectedTurnId)) throw new Error('shared_steer refused: expectedTurnId (UUID) required — the guard is the point');
+    if (!message) throw new Error('shared_steer refused: message required');
+    const r = await ws.call('turn/steer', { threadId, expectedTurnId, input: [{ type: 'text', text: message, text_elements: [] }] }, 15_000);
+    return { steered: true, result: r };
+  }); },
+
+  async shared_interrupt(args) { return sharedTool(args, async (ws, threadId) => {
+    const turnId = String(args.turnId || '');
+    if (!UUID_RE.test(turnId)) throw new Error('shared_interrupt refused: turnId (UUID) required');
+    await ws.call('turn/interrupt', { threadId, turnId }, 15_000);
+    const turns = await ws.call('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
+    const newest = Array.isArray(turns?.data) ? turns.data[0] : null;
+    return { interrupted: true, turn: newest ? { id: newest.id, status: newest.status } : null };
+  }); },
 
   // T5 orchestration (Milestone 5 gate, approved 2026-12-07): resume the
   // bridge test thread onto the shared server, start a long turn, steer

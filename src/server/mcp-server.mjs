@@ -82,6 +82,57 @@ const TOOLS = [
     },
   },
   {
+    name: 'codex_create_shared_thread',
+    description: 'Create a thread directly on the shared app-server (Route B). Shared-server-born threads have no Desktop-backend writer, so codex_start_turn / codex_steer_turn / codex_interrupt_turn always apply to them; they appear in Codex Desktop like any other thread. Creation itself runs no model turn. Requires the shared endpoint to be running.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'codex_shared_status',
+    description: 'Route B status for a registered bridge test thread on the shared app-server (read-only, no model tokens): whether it is loaded there, its thread status, and its active/newest turn. Requires the shared endpoint to be running (see runbook); fails cleanly when it is not.',
+    inputSchema: {
+      type: 'object',
+      properties: { threadId: { type: 'string', description: 'Registered bridge test thread UUID' } },
+      required: ['threadId'],
+    },
+  },
+  {
+    name: 'codex_start_turn',
+    description: 'Start a turn on a registered bridge test thread via the shared app-server (Route B). The turn runs on the shared server in a Desktop-visible thread and can be steered/interrupted with the sibling tools. Consumes subscription usage. Requires the shared endpoint to be running.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        threadId: { type: 'string', description: 'Registered bridge test thread UUID' },
+        prompt: { type: 'string', description: 'Turn prompt' },
+      },
+      required: ['threadId', 'prompt'],
+    },
+  },
+  {
+    name: 'codex_steer_turn',
+    description: 'Steer a running shared-server turn mid-flight: appends the message to the active turn. Guarded — expectedTurnId must equal the live turn id (get it from codex_shared_status) or the server refuses. Consumes subscription usage. Requires the shared endpoint to be running.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        threadId: { type: 'string', description: 'Registered bridge test thread UUID' },
+        expectedTurnId: { type: 'string', description: 'The live turn id the steer expects to find' },
+        message: { type: 'string', description: 'Steering instruction to append' },
+      },
+      required: ['threadId', 'expectedTurnId', 'message'],
+    },
+  },
+  {
+    name: 'codex_interrupt_turn',
+    description: 'Interrupt a running shared-server turn on a registered bridge test thread. Requires the shared endpoint to be running.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        threadId: { type: 'string', description: 'Registered bridge test thread UUID' },
+        turnId: { type: 'string', description: 'The turn id to interrupt' },
+      },
+      required: ['threadId', 'turnId'],
+    },
+  },
+  {
     name: 'codex_get_thread_status',
     description: 'Cheap thread status on the Windows host: pipe-reported status/activeFlags plus rollout size and last timestamp (read-only).',
     inputSchema: {
@@ -97,6 +148,11 @@ const TOOL_TO_OP = {
   codex_read_thread: 'read_thread',
   codex_read_rollout: 'rollout_read',
   codex_get_thread_status: 'thread_status',
+  codex_create_shared_thread: 'shared_create_thread',
+  codex_shared_status: 'shared_status',
+  codex_start_turn: 'shared_start_turn',
+  codex_steer_turn: 'shared_steer',
+  codex_interrupt_turn: 'shared_interrupt',
 };
 
 // ---------- idempotency ledger (Milestone 4) ----------
