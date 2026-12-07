@@ -202,7 +202,10 @@ const ops = {
     const regPath = join(homedir(), 'codex-mcp-bridge', 'test-threads.json');
     let reg = [];
     try { reg = JSON.parse(await readFile(regPath, 'utf8')); } catch {}
-    if (!reg.some((t) => t.threadId === threadId)) {
+    // allowReal (CLI --real only) lifts the registry guard for a send
+    // the user has explicitly directed at a named real thread — same
+    // pattern as the handover guard. Normal MCP use stays test-only.
+    if (args.allowReal !== true && !reg.some((t) => t.threadId === threadId)) {
       throw new Error('send_message refused: thread is not a registered bridge test thread');
     }
     const { client, pipeName } = await discover();

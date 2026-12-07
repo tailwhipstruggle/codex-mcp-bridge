@@ -235,7 +235,7 @@ async function sendMessageIdempotent(args) {
   } catch {}
   let dispatch;
   try {
-    dispatch = await runHelper('send_message', { threadId, prompt: message });
+    dispatch = await runHelper('send_message', { threadId, prompt: message, allowReal: args.allowReal === true });
   } catch (e) {
     ledgerAppend({ request_id: key, tool: 'codex_send_message', thread_id: threadId, message_sha256: hash, state: 'unknown', error: String(e.message || e) });
     return { dispatched: null, state: 'unknown', note: 'helper call failed after reservation; outcome unknown — check the thread before any retry' };

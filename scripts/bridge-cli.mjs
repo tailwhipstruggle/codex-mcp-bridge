@@ -35,7 +35,7 @@ const COMMANDS = {
   rollout: () => ['codex_read_rollout', { threadId: rest[0] }],
   status: () => ['codex_shared_status', { threadId: rest[0] }],
   'create-test': () => ['codex_create_test_thread', { title: '[MCP-BRIDGE TEST] cli', prompt: joinRest(0) || 'Reply with exactly: CLI-READY' }],
-  send: () => ['codex_send_message', { threadId: rest[0], idempotencyKey: rest[1], message: joinRest(2) }],
+  send: () => ['codex_send_message', { threadId: rest[0], idempotencyKey: rest[1], message: rest.slice(2).filter((a) => a !== '--real').join(' '), allowReal: rest.includes('--real') }],
   'create-shared': () => ['codex_create_shared_thread', {}],
   start: () => ['codex_start_turn', { threadId: rest[0], prompt: joinRest(1) }],
   steer: () => ['codex_steer_turn', { threadId: rest[0], expectedTurnId: rest[1], message: joinRest(2) }],
