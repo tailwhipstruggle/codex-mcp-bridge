@@ -9,9 +9,12 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const home = mkdtempSync(join(tmpdir(), 'bridge-mailbox-'));
-const env = { ...process.env, HOME: home, BRIDGE_CALLER_THREAD_ID: '0192test-0000-4000-8000-0000000000aa' };
-const drop = new URL('../src/helper/mailbox-drop.mjs', import.meta.url).pathname;
-const helper = new URL('../src/helper/bridge-helper.mjs', import.meta.url).pathname;
+// os.homedir() reads HOME on POSIX but USERPROFILE on Windows — set
+// both so the test mailbox stays in the temp dir on either platform.
+const env = { ...process.env, HOME: home, USERPROFILE: home, BRIDGE_CALLER_THREAD_ID: '0192test-0000-4000-8000-0000000000aa' };
+import { fileURLToPath } from 'node:url';
+const drop = fileURLToPath(new URL('../src/helper/mailbox-drop.mjs', import.meta.url));
+const helper = fileURLToPath(new URL('../src/helper/bridge-helper.mjs', import.meta.url));
 
 function runHelper(op, args = {}) {
   const r = spawnSync(process.execPath, [helper, op], { input: JSON.stringify(args), encoding: 'utf8', env });
