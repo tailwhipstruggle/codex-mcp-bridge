@@ -25,6 +25,15 @@ and the milestone reports in `docs/`; running log in `PROJECT_LOG.md`.
 - `hidden_files/` — bridge ledger and working state (not user-facing)
 - `PROJECT_LOG.md` — milestone log for this project
 
+## Docs
+
+- `docs/SETUP.md` — stand the bridge up from a clone, both hosts
+- `docs/SMOKE.md` — first-run verification checklist
+- `docs/COORDINATION.md` — the operating playbook: routes, the
+  writer lock, check-in/check-out, sending discipline, guardrails
+- `docs/RUNBOOK.md` — day-to-day operation and failure signatures
+- `docs/DESIGN.md` — architecture and route rationale
+
 ## Hard constraints
 
 - ChatGPT subscription auth only; never handle API keys or credential values
