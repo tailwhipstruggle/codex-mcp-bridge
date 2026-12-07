@@ -10,11 +10,12 @@ import { readdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 
 const MAX_FRAME = 8 * 1024 * 1024;
+export const MAX_FRAME_BYTES = MAX_FRAME;
 const REQUEST_TIMEOUT_MS = 20_000;
 const PROBE_TIMEOUT_MS = 5_000;
 
 // ---------- named-pipe client (length-prefixed JSON-RPC) ----------
-function encodeFrame(obj) {
+export function encodeFrame(obj) {
   const payload = Buffer.from(JSON.stringify(obj), 'utf8');
   if (payload.length > MAX_FRAME) throw new Error('request_too_large');
   const frame = Buffer.allocUnsafe(payload.length + 4);
@@ -23,8 +24,46 @@ function encodeFrame(obj) {
   return frame;
 }
 
+// Incremental length-prefixed frame reader: feed arbitrary chunks,
+// receive one Buffer per complete frame body. Rejects a zero or
+// oversize length header before allocating the body. API mirrors the
+// Codex Anywhere fork's NativeFrameReader so both consumers share one
+// implementation (the fork's reader was the donor for this port).
+export class FrameReader {
+  constructor(maxBytes = MAX_FRAME) {
+    this.maxBytes = maxBytes;
+    this.header = Buffer.alloc(4);
+    this.headerBytes = 0;
+    this.body = null;
+    this.bodyBytes = 0;
+  }
+  clear() { this.headerBytes = 0; this.body = null; this.bodyBytes = 0; }
+  push(chunk, consume) {
+    let offset = 0;
+    while (offset < chunk.length) {
+      if (!this.body) {
+        const count = Math.min(4 - this.headerBytes, chunk.length - offset);
+        chunk.copy(this.header, this.headerBytes, offset, offset + count);
+        this.headerBytes += count; offset += count;
+        if (this.headerBytes < 4) return;
+        const length = this.header.readUInt32LE(0);
+        if (!length || length > this.maxBytes) { this.clear(); throw new Error('invalid frame size'); }
+        this.body = Buffer.allocUnsafe(length);
+      }
+      const count = Math.min(this.body.length - this.bodyBytes, chunk.length - offset);
+      chunk.copy(this.body, this.bodyBytes, offset, offset + count);
+      this.bodyBytes += count; offset += count;
+      if (this.bodyBytes === this.body.length) {
+        const body = this.body;
+        this.clear();
+        if (!consume(body)) return;
+      }
+    }
+  }
+}
+
 export class PipeClient {
-  constructor(path) { this.path = path; this.buf = Buffer.alloc(0); this.pending = new Map(); this.nextId = 0; this.sock = null; this.tools = new Map(); }
+  constructor(path) { this.path = path; this.frames = new FrameReader(MAX_FRAME); this.pending = new Map(); this.nextId = 0; this.sock = null; this.tools = new Map(); }
   connect(timeoutMs) {
     return new Promise((resolve, reject) => {
       const sock = net.createConnection(this.path);
@@ -40,22 +79,16 @@ export class PipeClient {
     });
   }
   onData(chunk) {
-    this.buf = Buffer.concat([this.buf, chunk]);
-    for (;;) {
-      if (this.buf.length < 4) return;
-      const len = this.buf.readUInt32LE(0);
-      if (!len || len > MAX_FRAME) throw new Error('invalid frame size');
-      if (this.buf.length < 4 + len) return;
-      const payload = this.buf.subarray(4, 4 + len);
-      this.buf = this.buf.subarray(4 + len);
-      let msg; try { msg = JSON.parse(payload.toString('utf8')); } catch { continue; }
+    this.frames.push(chunk, (payload) => {
+      let msg; try { msg = JSON.parse(payload.toString('utf8')); } catch { return true; }
       const p = this.pending.get(msg.id);
-      if (!p) continue;
+      if (!p) return true;
       this.pending.delete(msg.id);
       clearTimeout(p.timer);
       if (msg.error) p.reject(new Error(msg.error.message || 'host error'));
       else p.resolve(msg.result);
-    }
+      return true;
+    });
   }
   request(method, params, timeoutMs = REQUEST_TIMEOUT_MS) {
     const id = ++this.nextId;

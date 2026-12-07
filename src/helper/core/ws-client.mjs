@@ -103,10 +103,19 @@ export class WsClient {
       if (msg.error) p.reject(new Error(msg.error.message || 'app-server error'));
       else p.resolve(msg.result);
     } else if (msg && msg.method) {
+      // A message with both id and method is a server->client REQUEST
+      // (e.g. approval prompts). When a handler is registered it owns
+      // the message; otherwise it is recorded like any notification
+      // (the bridge's original behavior).
+      if (msg.id != null && this.onServerRequest) { this.onServerRequest(msg); return; }
       this.notifications.push(msg.method);
       if (this.events) this.events.push({ method: msg.method, threadId: msg.params?.threadId ?? null, turnId: msg.params?.turn?.id ?? msg.params?.turnId ?? null, turnStatus: msg.params?.turn?.status ?? null });
+      if (this.onNotification) this.onNotification(msg);
     }
   }
+  // Answer a server->client request (see onServerRequest above).
+  respond(id, result) { this.sendJson({ jsonrpc: '2.0', id, result }); }
+  respondError(id, error) { this.sendJson({ jsonrpc: '2.0', id, error }); }
   call(method, params, timeoutMs = 12_000) {
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
@@ -118,9 +127,11 @@ export class WsClient {
   close() { try { this.sock?.destroy(); } catch {} }
 }
 
-export async function connectAppServer({ url, token, clientName = 'codex-control', clientVersion = '0.1.0' }) {
+export async function connectAppServer({ url, token, clientName = 'codex-control', clientVersion = '0.2.0', onNotification = null, onServerRequest = null }) {
   if (!/^[A-Za-z0-9._~-]{32,4096}$/.test(String(token || ''))) throw new Error('app_server_auth_invalid');
   const ws = new WsClient();
+  ws.onNotification = onNotification;
+  ws.onServerRequest = onServerRequest;
   await ws.connect(url, token);
   const init = await ws.call('initialize', {
     clientInfo: { name: clientName, version: clientVersion },
