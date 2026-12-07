@@ -11,7 +11,8 @@ import { readdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 
 const MAX_FRAME = 8 * 1024 * 1024;
-const CALLER = process.env.PROBE_CALLER_THREAD_ID || '<thread-id>'; // disposable T-A test thread on the Windows host
+const CALLER = process.env.PROBE_CALLER_THREAD_ID; // a disposable test thread id, supplied by the operator
+if (!CALLER) { console.error('PROBE_CALLER_THREAD_ID is required'); process.exit(2); }
 
 function encodeFrame(obj) {
   const payload = Buffer.from(JSON.stringify(obj), 'utf8');

@@ -3,7 +3,8 @@
 // turns serialize items vs Desktop-backend turns.
 import { discoverAppToolsPipe, callToolRaw } from './core/pipe-client.mjs';
 
-const threadId = '<thread-id>';
+const threadId = process.argv[2];
+if (!threadId) { console.error('usage: diag-read.mjs <threadId>'); process.exit(2); }
 const { client } = await discoverAppToolsPipe();
 try {
   const r = await callToolRaw(client, 'read_thread',

@@ -43,7 +43,7 @@ export class WsClient {
           const head = this.buf.subarray(0, idx).toString('utf8');
           this.buf = this.buf.subarray(idx + 4);
           if (!/^HTTP\/1\.1 101/.test(head)) { clearTimeout(timer); sock.destroy(); reject(new Error('ws upgrade refused: ' + head.split('\r\n')[0])); return; }
-          const accept = ch('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+          const accept = ch('sha1').update(key + '<thread-id>').digest('base64');
           if (!head.includes(accept)) { clearTimeout(timer); sock.destroy(); reject(new Error('ws accept key mismatch')); return; }
           upgraded = true;
           clearTimeout(timer);
@@ -127,7 +127,7 @@ export class WsClient {
   close() { try { this.sock?.destroy(); } catch {} }
 }
 
-export async function connectAppServer({ url, token, clientName = 'codex-control', clientVersion = '0.2.0', onNotification = null, onServerRequest = null }) {
+export async function connectAppServer({ url, token, clientName = 'codex-control', clientVersion = '0.2.1', onNotification = null, onServerRequest = null }) {
   if (!/^[A-Za-z0-9._~-]{32,4096}$/.test(String(token || ''))) throw new Error('app_server_auth_invalid');
   const ws = new WsClient();
   ws.onNotification = onNotification;

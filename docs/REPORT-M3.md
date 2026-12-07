@@ -8,7 +8,7 @@ modified, no model tokens consumed on the Codex side.
 
 | Piece | Location | Notes |
 |---|---|---|
-| MCP server | `src/server/mcp-server.mjs` (Muse VM) | Dependency-free MCP over stdio (NDJSON JSON-RPC): `initialize`, `ping`, `tools/list`, `tools/call`. No listener, no stored credentials. Per call it spawns `scripts/the Windows host-ssh.sh` once and feeds the helper its args as JSON on stdin. |
+| MCP server | `src/server/mcp-server.mjs` (Muse VM) | Dependency-free MCP over stdio (NDJSON JSON-RPC): `initialize`, `ping`, `tools/list`, `tools/call`. No listener, no stored credentials. Per call it spawns `scripts/host-ssh.sh` once and feeds the helper its args as JSON on stdin. |
 | The Windows host helper | `src/helper/bridge-helper.mjs`, deployed to `%USERPROFILE%\codex-mcp-bridge\bridge-helper.mjs` on the Windows host | One op per invocation, one JSON object out. Ops: `list_threads`, `read_thread`, `rollout_read`, `thread_status`. Pipe client + discovery adapted from the fork per `docs/donor-notes.md`. |
 | MCP tools exposed | — | `codex_list_threads`, `codex_read_thread`, `codex_read_rollout`, `codex_get_thread_status` |
 

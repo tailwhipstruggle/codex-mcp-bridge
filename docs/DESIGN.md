@@ -54,7 +54,7 @@ Sources: `~/workspace/optimizations/codex-coordination-investigations-5-8-2026-1
 5. **Hosts/access:** the Windows host = `small@<tailscale-ip>:22` (Windows 11, Codex
    0.172.0, Desktop package OpenAI.Codex 26.1201.5006.0, shared
    `%USERPROFILE%\.codex`, Node v24.15 present); the Linux host =
-   `<user>@<tailscale-ip>:2222` (Debian 13, Codex 0.163.0, no Node installed).
+   `<user>@<linux-host>:2222` (Debian 13, Codex 0.163.0, no Node installed).
    SSH goes through the runtime proxy with the socat ProxyCommand port
    changed to **3130**. First connection per address was approved 2026-12-07.
 6. **Auth is ChatGPT subscription only on both hosts.** No API-key path

@@ -3,7 +3,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const run = promisify(execFile);
-const SS = './scripts/the Windows host-ssh.sh', SC = './scripts/the Windows host-scp.sh';
+const SS = './scripts/host-ssh.sh', SC = './scripts/host-scp.sh';
 await run(SS, ['powershell -NoProfile -Command "Remove-Item -Recurse -Force $env:USERPROFILE\\codex-mcp-bridge\\core -ErrorAction SilentlyContinue"']).catch(()=>{});
 await run(SS, ['mkdir %USERPROFILE%\\codex-mcp-bridge\\core 2>nul & exit 0']);
 for (const f of ['pipe-client.mjs','ws-client.mjs','rollout.mjs']) await run(SC, [`src/helper/core/${f}`, `codex-mcp-bridge/core/${f}`]);
@@ -20,7 +20,8 @@ srv.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initiali
 const list = await call('tools/call', { name: 'codex_list_threads', arguments: { limit: 3 } });
 const threads = JSON.parse(list.result.content[0].text);
 console.log('list_threads OK:', threads.threads?.length, 'threads; first:', threads.threads?.[0]?.id);
-const roll = await call('tools/call', { name: 'codex_read_rollout', arguments: { threadId: '<thread-id>' } });
+const sampleThread = process.env.REGRESS_THREAD_ID || threads.threads?.[0]?.id;
+const roll = await call('tools/call', { name: 'codex_read_rollout', arguments: { threadId: sampleThread } });
 const r = JSON.parse(roll.result.content[0].text);
 console.log('rollout OK: found =', r.found, '| turnContexts =', r.turnContexts, '| originator =', r.sessionMeta?.originator);
 srv.kill();

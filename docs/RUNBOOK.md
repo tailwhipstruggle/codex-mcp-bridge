@@ -12,7 +12,7 @@ evidence lives in the `docs/REPORT-*.md` files.
 - **Helper** (the Windows host): `src/helper/bridge-helper.mjs`, deployed to
   `%USERPROFILE%\codex-mcp-bridge\bridge-helper.mjs`. One op per call,
   args as JSON on stdin, one JSON object out.
-- **Transport to the Windows host:** `scripts/the Windows host-ssh.sh` / `the Windows host-scp.sh`
+- **Transport to the Windows host:** `scripts/host-ssh.sh` / `host-scp.sh`
   (runtime proxy, port 3130 via socat; credentials from the
   environment, never printed or stored).
 - **Ledger:** `hidden_files/bridge-ledger.jsonl` (VM side, append-only).

@@ -1,8 +1,8 @@
 // mcp-server.mjs — Codex MCP Bridge, Muse-VM side (Milestone 3 skeleton).
 //
 // A dependency-free MCP server over stdio (newline-delimited JSON-RPC).
-// Exposes read-only Codex Desktop tools. Each tools/call runs the the Windows host
-// helper once over the verified SSH route (scripts/the Windows host-ssh.sh, proxy
+// Exposes read-only Codex Desktop tools. Each tools/call runs the Windows host
+// helper once over the verified SSH route (scripts/host-ssh.sh, proxy
 // port 3130, credentials derived from the environment — never stored) and
 // returns its JSON result. No listener, no token, no state on this side
 // beyond the call in flight.
@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto';
 import readline from 'node:readline';
 
 const PROJECT_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SSH_SCRIPT = join(PROJECT_ROOT, 'scripts', 'the Windows host-ssh.sh');
+const SSH_SCRIPT = join(PROJECT_ROOT, 'scripts', 'host-ssh.sh');
 const REMOTE_HELPER = 'codex-mcp-bridge\\bridge-helper.mjs';
 const CALL_TIMEOUT_MS = 90_000;
 

@@ -14,7 +14,7 @@
 // Transport and protocol live in the Codex Control Core
 // (github-pending: codex-control-core), vendored under ./core/ by
 // scripts/sync-core.mjs — this file holds only the bridge's own policy:
-// caller identity, test-thread guardrails, and the the Windows host token location.
+// caller identity, test-thread guardrails, and the Windows host token location.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
@@ -24,10 +24,17 @@ import { rolloutSummary, textOf } from './core/rollout.mjs';
 import { checkinViaPipe, checkinViaServer, checkoutViaServer, writerLockExists } from './core/handover.mjs';
 
 // Caller identity for non-task-scoped calls (list_threads). The fork's
-// wrapper requires a caller thread ID; we use the disposable T-A test
-// thread created by the 2026-12-07 verification suite, never one of
-// the user's working threads. Overridable via args.callerThreadId.
-const DEFAULT_CALLER = '<thread-id>';
+// wrapper requires a caller thread ID; we use the first registered
+// bridge test thread from the local registry (test-threads.json in
+// this deployment directory, never published), never one of the
+// user's working threads. Overridable via args.callerThreadId or the
+// BRIDGE_CALLER_THREAD_ID environment variable.
+let DEFAULT_CALLER = process.env.BRIDGE_CALLER_THREAD_ID || null;
+try {
+  const reg = JSON.parse(await readFile(join(homedir(), 'codex-mcp-bridge', 'test-threads.json'), 'utf8'));
+  if (!DEFAULT_CALLER && Array.isArray(reg) && reg[0]?.threadId) DEFAULT_CALLER = reg[0].threadId;
+} catch {}
+if (!DEFAULT_CALLER) throw new Error('no caller thread: register a bridge test thread or set BRIDGE_CALLER_THREAD_ID');
 const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 // Route B endpoint (on-demand, loopback). The capability token is read

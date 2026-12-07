@@ -100,8 +100,8 @@ verified SSH/3130 route. Raw result: `hidden_files/probe-result-2026-12-07.json`
 `%USERPROFILE%\mcp-bridge-probe.mjs`, `probe-result.json`,
 `probe-error.txt` (empty). No Desktop state changed; no thread was
 written to. The probe script is also kept in this repo at
-`scripts/probe-pipe.mjs`, with the SSH wrappers at `scripts/the Windows host-ssh.sh`
-/ `scripts/the Windows host-scp.sh` (credentials derived from the environment at
+`scripts/probe-pipe.mjs`, with the SSH wrappers at `scripts/host-ssh.sh`
+/ `scripts/host-scp.sh` (credentials derived from the environment at
 runtime, never stored).
 
 ## Next
