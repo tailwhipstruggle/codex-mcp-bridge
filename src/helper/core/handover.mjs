@@ -72,12 +72,19 @@ export async function checkinViaPipe(client, threadId, opts = {}) {
 
 // Check in a thread held by a shared app-server: thread/archive
 // unloads it there (verified against thread/loaded/list), then
-// thread/unarchive clears the flag without loading it.
+// thread/unarchive clears the flag without loading it. On
+// unconfirmed release the archive is rolled back (best-effort
+// unarchive, restoring the status quo) before
+// `handover_release_unconfirmed` is thrown — the same contract as
+// checkinViaPipe. Without the rollback a failed check-in would
+// leave the thread archived and invisible even though its holder
+// never released it.
 export async function checkinViaServer(ws, threadId) {
   await ws.call('thread/archive', { threadId });
   const loaded = await ws.call('thread/loaded/list', {});
   const ids = loaded?.data ?? loaded ?? [];
   if (Array.isArray(ids) && ids.includes(threadId)) {
+    await ws.call('thread/unarchive', { threadId }).catch(() => {});
     throw new Error('handover_release_unconfirmed');
   }
   try {
