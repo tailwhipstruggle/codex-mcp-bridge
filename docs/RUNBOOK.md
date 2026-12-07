@@ -160,3 +160,31 @@ as `codex_send_message`.
   `findstr /C:<marker> codex-mcp-bridge\bridge-helper.mjs` on the Windows host.
   (An edit once "applied" to a nonexistent function name and a drill
   ran against live code — see REPORT-T6T7 disclosure.)
+
+## Publication gate (standing, adopted 2026-12-07)
+
+No push to a public remote — normal or force — without a full
+publication audit of the exact history being pushed, run first:
+
+1. **Secrets:** `gitleaks detect` over the full history (all refs).
+   Zero findings required.
+2. **PII / infrastructure dictionary scan** over every revision
+   (`git grep` across all revs): the operator's name in prose, OS
+   username paths (`C:\Users\<name>`, `/home/<name>`), hostnames,
+   tailnet names/IPs, LAN and egress IPs, thread UUIDs, employer and
+   project codenames. Zero non-allowlisted findings required.
+3. **Allowlist (by the operator's standing decision):** the name in
+   LICENSE copyright lines and in package `author` fields (legal
+   attribution), the public GitHub handle where it is the repos' own
+   remote URL, and noreply commit identities. Known false positives:
+   the RFC 6455 WebSocket GUID and null-UUID test fixtures.
+4. **Verify from a fresh clone** of the pushed remote afterward, not
+   just the working repo — the clone is what the world gets.
+
+Why this exists: the first purge was scoped to secrets and missed
+username paths in five files; a later feature commit then added fresh
+name references and was pushed unaudited. Both were caught by an
+external audit, not by the pusher. The gate is the fix; a rewrite is
+only ever the cleanup. If the scan finds anything, scrub (forward fix
+at HEAD plus a history rewrite when the standard requires it) and
+re-run the whole gate before pushing.
