@@ -1,0 +1,11 @@
+# Bridge working state and evidence (never publish)
+hidden_files/
+# Runtime artifacts on the Windows host
+*.log
+app-server.pid
+ws-token*.txt
+test-threads.json
+# OS / editor
+.DS_Store
+Thumbs.db
+node_modules/
