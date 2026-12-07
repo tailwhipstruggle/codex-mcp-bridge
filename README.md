@@ -4,6 +4,13 @@ MCP server letting Muse coordinate the user's Codex environments — primarily
 Codex Desktop threads on the Windows host — with direct list/read, verified send, and
 (where the architecture supports it) steer/interrupt of running turns.
 
+This repo is the **Muse-specific layer**. The shared Codex control
+protocol (pipe client, app-server WebSocket client, rollout reader)
+lives in the sibling **codex-control-core** repo and is vendored here
+under `src/helper/core/` (refresh with `scripts/sync-core.mjs`). The
+third sibling is the Codex Anywhere GUI (the user's fork), which will
+consume the same core when its development resumes.
+
 **Status:** Working, verified end to end 2026-12-07 — read tools (T2),
 verified send with idempotency (T3), and steer/interrupt via a shared
 app-server (T5) all pass on live Codex Desktop. See [docs/DESIGN.md](docs/DESIGN.md)

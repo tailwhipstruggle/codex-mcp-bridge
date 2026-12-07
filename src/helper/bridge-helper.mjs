@@ -1,4 +1,4 @@
-// bridge-helper.mjs — Codex MCP Bridge, host-side helper (Milestone 3).
+// bridge-helper.mjs — Codex MCP Bridge, host-side helper.
 //
 // Runs ON the Windows host (Windows, Node 24) under the user's user. Invoked per call by
 // the MCP server on Muse's VM over the verified SSH route:
@@ -6,26 +6,22 @@
 //   -> one JSON object on stdout: {ok:true, op, data} | {ok:false, op, error}
 //
 // Ops: list_threads, read_thread, rollout_read, thread_status,
-// tools_schema (read-only) plus, from Milestone 4, three guarded mutating
-// ops: create_thread (projectless, test-title prefix only), send_message
-// (registered bridge test threads only — enforced in the op itself), and
-// wait_threads. No other mutating pipe tool is called.
+// tools_schema (read-only) plus guarded mutating ops: create_thread
+// (projectless, test-title prefix only), send_message (registered bridge
+// test threads only — enforced in the op itself), wait_threads, and the
+// Route B ops shared_probe / shared_t5.
 //
-// Protocol adapted from the user's Codex Anywhere fork (donor, not deployed):
-// src/connector/desktop-native-pipe.ts + codex-desktop.ts — 4-byte LE
-// length-prefixed JSON-RPC (8 MiB cap), tools/list probe accepting only a
-// host exposing send_message_to_thread in namespace codex_app, tools/call
-// shaped {arguments, callerSource:'codex', callId, namespace:'codex_app',
-// threadId: caller, tool, turnId: callId}. See docs/donor-notes.md.
-import net from 'node:net';
-import { readdir, readFile, stat } from 'node:fs/promises';
+// Transport and protocol live in the Codex Control Core
+// (github-pending: codex-control-core), vendored under ./core/ by
+// scripts/sync-core.mjs — this file holds only the bridge's own policy:
+// caller identity, test-thread guardrails, and the the Windows host token location.
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import { randomUUID } from 'node:crypto';
+import { discoverAppToolsPipe as discover, callToolRaw } from './core/pipe-client.mjs';
+import { connectAppServer } from './core/ws-client.mjs';
+import { rolloutSummary, textOf } from './core/rollout.mjs';
 
-const MAX_FRAME = 8 * 1024 * 1024;
-const REQUEST_TIMEOUT_MS = 20_000;
-const PROBE_TIMEOUT_MS = 5_000;
 // Caller identity for non-task-scoped calls (list_threads). The fork's
 // wrapper requires a caller thread ID; we use the disposable T-A test
 // thread created by the 2026-12-07 verification suite, never one of
@@ -33,313 +29,14 @@ const PROBE_TIMEOUT_MS = 5_000;
 const DEFAULT_CALLER = '<thread-id>';
 const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-// ---------- named-pipe client (length-prefixed JSON-RPC) ----------
-function encodeFrame(obj) {
-  const payload = Buffer.from(JSON.stringify(obj), 'utf8');
-  if (payload.length > MAX_FRAME) throw new Error('request_too_large');
-  const frame = Buffer.allocUnsafe(payload.length + 4);
-  frame.writeUInt32LE(payload.length, 0);
-  payload.copy(frame, 4);
-  return frame;
-}
-
-class PipeClient {
-  constructor(path) { this.path = path; this.buf = Buffer.alloc(0); this.pending = new Map(); this.nextId = 0; this.sock = null; this.tools = new Map(); }
-  connect(timeoutMs) {
-    return new Promise((resolve, reject) => {
-      const sock = net.createConnection(this.path);
-      this.sock = sock;
-      const timer = setTimeout(() => { sock.destroy(); reject(new Error('connect timeout')); }, timeoutMs);
-      sock.once('error', (e) => { clearTimeout(timer); reject(e); });
-      sock.once('connect', () => {
-        clearTimeout(timer);
-        sock.on('data', (c) => this.onData(c));
-        sock.on('error', () => {});
-        resolve();
-      });
-    });
-  }
-  onData(chunk) {
-    this.buf = Buffer.concat([this.buf, chunk]);
-    for (;;) {
-      if (this.buf.length < 4) return;
-      const len = this.buf.readUInt32LE(0);
-      if (!len || len > MAX_FRAME) throw new Error('invalid frame size');
-      if (this.buf.length < 4 + len) return;
-      const payload = this.buf.subarray(4, 4 + len);
-      this.buf = this.buf.subarray(4 + len);
-      let msg; try { msg = JSON.parse(payload.toString('utf8')); } catch { continue; }
-      const p = this.pending.get(msg.id);
-      if (!p) continue;
-      this.pending.delete(msg.id);
-      clearTimeout(p.timer);
-      if (msg.error) p.reject(new Error(msg.error.message || 'host error'));
-      else p.resolve(msg.result);
-    }
-  }
-  request(method, params, timeoutMs = REQUEST_TIMEOUT_MS) {
-    const id = ++this.nextId;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(method + ' timeout (outcome unknown)')); }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      this.sock.write(encodeFrame({ jsonrpc: '2.0', id, method, params }));
-    });
-  }
-  async probe(timeoutMs = PROBE_TIMEOUT_MS) {
-    await this.connect(timeoutMs);
-    const result = await this.request('tools/list', { threadStartKind: 'all' }, timeoutMs);
-    const tools = Array.isArray(result?.tools) ? result.tools : [];
-    this.tools = new Map(tools.filter((t) => t.namespace === 'codex_app' && typeof t.name === 'string').map((t) => [t.name, t]));
-    return this.tools.has('send_message_to_thread');
-  }
-  async callTool(tool, args, callerThreadId, timeoutMs = REQUEST_TIMEOUT_MS) {
-    if (!this.tools.has(tool)) throw new Error('desktop_tool_unavailable:' + tool);
-    const callId = `bridge-${randomUUID()}`;
-    const result = await this.request('tools/call', {
-      arguments: args, callerSource: 'codex', callId, namespace: 'codex_app',
-      threadId: callerThreadId, tool, turnId: callId,
-    }, timeoutMs);
-    if (result?.success !== true) throw new Error('desktop_tool_failed:' + tool);
-    return parsePayload(result);
-  }
-  close() { try { this.sock?.destroy(); } catch {} }
-}
-
-function parsePayload(result) {
-  for (const c of [result?.structuredContent, result?.data, result?.output]) {
-    if (c && typeof c === 'object') return c;
-  }
-  for (const item of Array.isArray(result?.contentItems) ? result.contentItems : []) {
-    if (item?.json && typeof item.json === 'object') return item.json;
-    if (typeof item?.text === 'string') { try { const p = JSON.parse(item.text); if (p && typeof p === 'object') return p; } catch {} }
-  }
-  return null;
-}
-
-async function discover() {
-  // Test override (T6 drills): pin a specific pipe name, e.g. a dead one,
-  // to exercise the fail-closed path without touching Desktop.
-  if (process.env.BRIDGE_PIPE_NAME) {
-    const name = process.env.BRIDGE_PIPE_NAME;
-    return { client: new PipeClient(`\\\\.\\pipe\\${name}`), pipeName: name };
-  }
-  const names = await readdir('\\\\.\\pipe\\').catch(() => { throw new Error('desktop_app_unavailable'); });
-  for (const prefix of ['codex-app-tools-', 'codex-browser-use-']) {
-    for (const name of names.filter((n) => n.startsWith(prefix))) {
-      const client = new PipeClient(`\\\\.\\pipe\\${name}`);
-      try {
-        if (await client.probe()) return { client, pipeName: name };
-      } catch {}
-      client.close();
-    }
-  }
-  throw new Error('desktop_app_unavailable: no qualifying app-tools pipe');
-}
-
-// Raw tools/call for the Milestone 4 ops, whose result shapes were not
-// fully known in advance. Returns the payload (parsePayload) plus a
-// bounded raw dump for diagnosis.
-async function callToolRaw(client, tool, args, callerThreadId, timeoutMs = REQUEST_TIMEOUT_MS) {
-  if (!client.tools.has(tool)) throw new Error('desktop_tool_unavailable:' + tool);
-  const callId = `bridge-${randomUUID()}`;
-  const result = await client.request('tools/call', {
-    arguments: args, callerSource: 'codex', callId, namespace: 'codex_app',
-    threadId: callerThreadId, tool, turnId: callId,
-  }, timeoutMs);
-  return {
-    success: result?.success ?? null,
-    resultKeys: result && typeof result === 'object' ? Object.keys(result) : [],
-    payload: parsePayload(result),
-    raw: JSON.stringify(result ?? null).slice(0, 6000),
-  };
-}
-
-// ---------- minimal WebSocket client (Route B) ----------
-// Dependency-free RFC 6455 client, sufficient for App Server JSON-RPC:
-// HTTP upgrade with an Authorization header (which Node's global
-// WebSocket cannot set), masked client frames, fragmentation reassembly,
-// ping->pong. Server frames arrive unmasked.
-import { connect as netConnect } from 'node:net';
-import { randomBytes as rb, createHash as ch } from 'node:crypto';
-
-class WsClient {
-  constructor() { this.buf = Buffer.alloc(0); this.frags = []; this.pending = new Map(); this.nextId = 0; this.notifications = []; this.sock = null; }
-  connect(urlString, token, timeoutMs = 12_000) {
-    const url = new URL(urlString);
-    return new Promise((resolve, reject) => {
-      const key = rb(16).toString('base64');
-      const sock = netConnect(Number(url.port), url.hostname);
-      this.sock = sock;
-      let upgraded = false;
-      const timer = setTimeout(() => { sock.destroy(); reject(new Error('ws connect timeout')); }, timeoutMs);
-      sock.on('error', (e) => { clearTimeout(timer); if (!upgraded) reject(e); });
-      sock.on('connect', () => {
-        sock.write([
-          `GET ${url.pathname || '/'} HTTP/1.1`,
-          `Host: ${url.host}`,
-          'Upgrade: websocket',
-          'Connection: Upgrade',
-          `Sec-WebSocket-Key: ${key}`,
-          'Sec-WebSocket-Version: 13',
-          `Authorization: Bearer ${token}`,
-          '', '',
-        ].join('\r\n'));
-      });
-      sock.on('data', (chunk) => {
-        this.buf = Buffer.concat([this.buf, chunk]);
-        if (!upgraded) {
-          const idx = this.buf.indexOf('\r\n\r\n');
-          if (idx < 0) return;
-          const head = this.buf.subarray(0, idx).toString('utf8');
-          this.buf = this.buf.subarray(idx + 4);
-          if (!/^HTTP\/1\.1 101/.test(head)) { clearTimeout(timer); sock.destroy(); reject(new Error('ws upgrade refused: ' + head.split('\r\n')[0])); return; }
-          const accept = ch('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
-          if (!head.includes(accept)) { clearTimeout(timer); sock.destroy(); reject(new Error('ws accept key mismatch')); return; }
-          upgraded = true;
-          clearTimeout(timer);
-          resolve();
-        }
-        this.drainFrames();
-      });
-      sock.on('close', () => {
-        for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error('ws closed')); }
-        this.pending.clear();
-      });
-    });
-  }
-  drainFrames() {
-    for (;;) {
-      if (this.buf.length < 2) return;
-      const b0 = this.buf[0], b1 = this.buf[1];
-      const fin = (b0 & 0x80) !== 0, opcode = b0 & 0x0f;
-      let len = b1 & 0x7f, off = 2;
-      if (len === 126) { if (this.buf.length < 4) return; len = this.buf.readUInt16BE(2); off = 4; }
-      else if (len === 127) { if (this.buf.length < 10) return; len = Number(this.buf.readBigUInt64BE(2)); off = 10; }
-      if (this.buf.length < off + len) return;
-      const payload = this.buf.subarray(off, off + len);
-      this.buf = this.buf.subarray(off + len);
-      if (opcode === 9) { this.sendFrame(10, payload); continue; } // ping -> pong
-      if (opcode === 10) continue;
-      if (opcode === 8) { this.sock?.destroy(); return; }
-      if (opcode === 1 || opcode === 0) {
-        this.frags.push(payload);
-        if (fin) {
-          const full = Buffer.concat(this.frags).toString('utf8');
-          this.frags = [];
-          this.onMessage(full);
-        }
-      }
-    }
-  }
-  sendFrame(opcode, payload) {
-    const mask = rb(4);
-    const len = payload.length;
-    let head;
-    if (len < 126) { head = Buffer.from([0x80 | opcode, 0x80 | len]); }
-    else if (len < 65536) { head = Buffer.alloc(4); head[0] = 0x80 | opcode; head[1] = 0x80 | 126; head.writeUInt16BE(len, 2); }
-    else { head = Buffer.alloc(10); head[0] = 0x80 | opcode; head[1] = 0x80 | 127; head.writeBigUInt64BE(BigInt(len), 2); }
-    const masked = Buffer.from(payload);
-    for (let i = 0; i < masked.length; i++) masked[i] ^= mask[i % 4];
-    this.sock.write(Buffer.concat([head, mask, masked]));
-  }
-  sendJson(obj) { this.sendFrame(1, Buffer.from(JSON.stringify(obj), 'utf8')); }
-  onMessage(text) {
-    let msg; try { msg = JSON.parse(text); } catch { return; }
-    if (msg && msg.id != null && (msg.result !== undefined || msg.error)) {
-      const p = this.pending.get(msg.id);
-      if (!p) return;
-      this.pending.delete(msg.id);
-      clearTimeout(p.timer);
-      if (msg.error) p.reject(new Error(msg.error.message || 'app-server error'));
-      else p.resolve(msg.result);
-    } else if (msg && msg.method) {
-      this.notifications.push(msg.method);
-      if (this.events) this.events.push({ method: msg.method, threadId: msg.params?.threadId ?? null, turnId: msg.params?.turn?.id ?? msg.params?.turnId ?? null, turnStatus: msg.params?.turn?.status ?? null });
-    }
-  }
-  call(method, params, timeoutMs = 12_000) {
-    const id = ++this.nextId;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(method + ' timeout')); }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      this.sendJson({ jsonrpc: '2.0', id, method, params });
-    });
-  }
-  close() { try { this.sock?.destroy(); } catch {} }
-}
-
+// Route B endpoint (on-demand, loopback). The capability token is read
+// here — bridge deployment policy — and passed to the core client; the
+// value never leaves the Windows host.
 const SHARED_URL = 'ws://127.0.0.1:39177';
 async function sharedConnect() {
-  const { readFile: rf } = await import('node:fs/promises');
   const tokenPath = process.env.BRIDGE_TOKEN_FILE || join(homedir(), 'codex-mcp-bridge', 'ws-token.txt');
-  const token = (await rf(tokenPath, 'utf8')).trim();
-  if (!/^[A-Za-z0-9._~-]{32,4096}$/.test(token)) throw new Error('shared_app_server_auth_invalid');
-  const ws = new WsClient();
-  await ws.connect(SHARED_URL, token);
-  const init = await ws.call('initialize', {
-    clientInfo: { name: 'codex-mcp-bridge', version: '0.1.0' },
-    capabilities: { experimentalApi: true, requiredHumanApproval: true },
-  });
-  ws.sendJson({ method: 'initialized' });
-  return { ws, init };
-}
-
-// ---------- rollout (Route C, read-only) ----------
-async function findRollout(threadId) {
-  const root = join(homedir(), '.codex', 'sessions');
-  const matches = [];
-  async function walk(dir, depth) {
-    if (depth > 4) return;
-    let entries; try { entries = await readdir(dir, { withFileTypes: true }); } catch { return; }
-    for (const e of entries) {
-      const p = join(dir, e.name);
-      if (e.isDirectory()) await walk(p, depth + 1);
-      else if (e.name.includes(threadId)) matches.push(p);
-    }
-  }
-  await walk(root, 0);
-  matches.sort((a, b) => (a.endsWith('.zst') ? 1 : 0) - (b.endsWith('.zst') ? 1 : 0));
-  return matches[0] || null;
-}
-
-function textOf(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content.map((c) => (typeof c?.text === 'string' ? c.text : '')).join('');
-}
-
-async function rolloutSummary(threadId) {
-  const path = await findRollout(threadId);
-  if (!path) return { found: false };
-  const info = await stat(path);
-  const base = { found: true, path, bytes: info.size, compressed: path.endsWith('.zst') };
-  if (base.compressed) return { ...base, parsed: false, note: 'legacy .jsonl.zst rollout; not parsed by this helper' };
-  const raw = await readFile(path, 'utf8');
-  const lines = raw.split('\n').filter((l) => l.trim());
-  let meta = null, turnContexts = 0, firstTs = null, lastTs = null;
-  const byType = {}; const byRole = {};
-  let firstUser = null, lastAssistant = null, userCount = 0, assistantCount = 0;
-  for (const line of lines) {
-    let row; try { row = JSON.parse(line); } catch { continue; }
-    byType[row.type || '?'] = (byType[row.type || '?'] || 0) + 1;
-    if (row.timestamp) { if (!firstTs) firstTs = row.timestamp; lastTs = row.timestamp; }
-    if (row.type === 'session_meta') meta = row.payload || null;
-    if (row.type === 'turn_context') turnContexts++;
-    if (row.type === 'response_item' && row.payload?.type === 'message') {
-      const role = row.payload.role || '?';
-      byRole[role] = (byRole[role] || 0) + 1;
-      const text = textOf(row.payload.content);
-      if (role === 'user') { userCount++; if (firstUser === null && text) firstUser = text.slice(0, 300); }
-      if (role === 'assistant' && text) { assistantCount++; lastAssistant = text.slice(0, 500); }
-    }
-  }
-  return {
-    ...base, parsed: true, lines: lines.length, byType, turnContexts,
-    messagesByRole: byRole, userMessages: userCount, assistantMessages: assistantCount,
-    firstUserText: firstUser, lastAssistantText: lastAssistant,
-    sessionMeta: meta ? { id: meta.id ?? null, cwd: meta.cwd ?? null, timestamp: meta.timestamp ?? null, originator: meta.originator ?? null } : null,
-    firstTimestamp: firstTs, lastTimestamp: lastTs,
-  };
+  const token = (await readFile(tokenPath, 'utf8')).trim();
+  return connectAppServer({ url: SHARED_URL, token, clientName: 'codex-mcp-bridge', clientVersion: '0.1.0' });
 }
 
 // ---------- ops ----------
