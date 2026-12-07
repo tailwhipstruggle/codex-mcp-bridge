@@ -15,6 +15,11 @@
 //   node scripts/bridge-cli.mjs start <threadId> <prompt...>
 //   node scripts/bridge-cli.mjs steer <threadId> <turnId> <text...>
 //   node scripts/bridge-cli.mjs interrupt <threadId> <turnId>
+//   node scripts/bridge-cli.mjs checkin-desktop <threadId> [--real]
+//   node scripts/bridge-cli.mjs checkin-shared <threadId> [--real]
+//   node scripts/bridge-cli.mjs checkout-shared <threadId> [--real]
+// (--real lifts the helper's test-thread guard for a operator-directed
+// operation on a real thread; handover changes ownership, never content.)
 // Output: the tool result as JSON on stdout. Exit 1 on tool error.
 import { spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -35,10 +40,13 @@ const COMMANDS = {
   start: () => ['codex_start_turn', { threadId: rest[0], prompt: joinRest(1) }],
   steer: () => ['codex_steer_turn', { threadId: rest[0], expectedTurnId: rest[1], message: joinRest(2) }],
   interrupt: () => ['codex_interrupt_turn', { threadId: rest[0], turnId: rest[1] }],
+  'checkin-desktop': () => ['codex_handover_checkin_desktop', { threadId: rest[0], allowReal: rest.includes('--real') }],
+  'checkin-shared': () => ['codex_handover_checkin_shared', { threadId: rest[0], allowReal: rest.includes('--real') }],
+  'checkout-shared': () => ['codex_handover_checkout_shared', { threadId: rest[0], allowReal: rest.includes('--real') }],
 };
 
 if (!COMMANDS[cmd]) {
-  console.error('usage: bridge-cli.mjs <list|read|rollout|status|create-test|send|create-shared|start|steer|interrupt> [args]');
+  console.error('usage: bridge-cli.mjs <list|read|rollout|status|create-test|send|create-shared|start|steer|interrupt|checkin-desktop|checkin-shared|checkout-shared> [args]');
   process.exit(2);
 }
 const [toolName, args] = COMMANDS[cmd]();

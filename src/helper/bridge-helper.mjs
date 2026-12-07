@@ -21,6 +21,7 @@ import { homedir } from 'node:os';
 import { discoverAppToolsPipe as discover, callToolRaw } from './core/pipe-client.mjs';
 import { connectAppServer } from './core/ws-client.mjs';
 import { rolloutSummary, textOf } from './core/rollout.mjs';
+import { checkinViaPipe, checkinViaServer, checkoutViaServer, writerLockExists } from './core/handover.mjs';
 
 // Caller identity for non-task-scoped calls (list_threads). The fork's
 // wrapper requires a caller thread ID; we use the disposable T-A test
@@ -63,6 +64,25 @@ async function sharedTool(args, fn) {
     }
     return await fn(ws, threadId);
   } finally { ws.close(); }
+}
+
+// Guard for the handover ops (check-in / check-out). Handover changes a
+// thread's archive flag and writer ownership, never its content. Like
+// the other mutating ops it is restricted to registered bridge test
+// threads — unless the caller passes allowReal: true, which the bridge
+// CLI only sets behind its explicit --real flag for operations the user
+// has directed on a real thread (e.g. unblocking a keeper-held chat).
+async function handoverGuard(args) {
+  const threadId = String(args.threadId || '');
+  if (!UUID_RE.test(threadId)) throw new Error('thread_id_required: valid UUID');
+  if (args.allowReal === true) return threadId;
+  const regPath = join(homedir(), 'codex-mcp-bridge', 'test-threads.json');
+  let reg = [];
+  try { reg = JSON.parse(await readFile(regPath, 'utf8')); } catch {}
+  if (!reg.some((t) => t.threadId === threadId)) {
+    throw new Error('handover refused: not a registered bridge test thread (pass allowReal via the CLI --real flag for a operator-directed real thread)');
+  }
+  return threadId;
 }
 
 // ---------- ops ----------
@@ -289,6 +309,44 @@ const ops = {
     const newest = Array.isArray(turns?.data) ? turns.data[0] : null;
     return { interrupted: true, turn: newest ? { id: newest.id, status: newest.status } : null };
   }); },
+
+  // Handover (core v0.3.0): check a Desktop-held thread IN through the
+  // pipe — archive releases Desktop's writer (lock file disappears),
+  // unarchive clears the flag without re-loading. The thread is then
+  // free for any backend to resume.
+  async handover_checkin_desktop(args) {
+    const threadId = await handoverGuard(args);
+    const { client, pipeName } = await discover();
+    try {
+      const r = await checkinViaPipe(client, threadId);
+      return { pipe: pipeName, ...r, lockPresentAfter: writerLockExists(threadId) };
+    } finally { client.close(); }
+  },
+
+  // Handover: check a thread held by the shared app-server (39177) IN
+  // through the protocol — thread/archive unloads it there, then
+  // thread/unarchive clears the flag. Deliberately does NOT use the
+  // sharedTool preamble: resuming first is exactly what a check-in
+  // undoes.
+  async handover_checkin_shared(args) {
+    const threadId = await handoverGuard(args);
+    const { ws } = await sharedConnect();
+    try {
+      const r = await checkinViaServer(ws, threadId);
+      return { ...r, lockPresentAfter: writerLockExists(threadId) };
+    } finally { ws.close(); }
+  },
+
+  // Handover: check a thread OUT onto the shared app-server —
+  // unarchive (flag clear) then resume (claims the writer there).
+  async handover_checkout_shared(args) {
+    const threadId = await handoverGuard(args);
+    const { ws } = await sharedConnect();
+    try {
+      const r = await checkoutViaServer(ws, threadId);
+      return { resumed: r.resumed, threadStatus: r.thread?.status?.type ?? null, lockPresentAfter: writerLockExists(threadId) };
+    } finally { ws.close(); }
+  },
 
   // T5 orchestration (Milestone 5 gate, approved 2026-12-07): resume the
   // bridge test thread onto the shared server, start a long turn, steer

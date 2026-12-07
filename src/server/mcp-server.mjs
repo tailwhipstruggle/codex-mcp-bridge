@@ -133,6 +133,33 @@ const TOOLS = [
     },
   },
   {
+    name: 'codex_handover_checkin_desktop',
+    description: 'Check IN a Desktop-held thread (check-in/check-out handover): archives it through the Desktop pipe, which makes Desktop\'s backend unload it and release the writer, then unarchives it so it sits free for any backend to resume. Idle threads only. Registered bridge test threads only. Requires Desktop running.',
+    inputSchema: {
+      type: 'object',
+      properties: { threadId: { type: 'string', description: 'Registered bridge test thread UUID' } },
+      required: ['threadId'],
+    },
+  },
+  {
+    name: 'codex_handover_checkin_shared',
+    description: 'Check IN a thread held by the shared app-server (39177): thread/archive unloads it there, then thread/unarchive clears the flag, leaving it free for Desktop or any backend. Idle threads only. Registered bridge test threads only. Requires the shared endpoint to be running.',
+    inputSchema: {
+      type: 'object',
+      properties: { threadId: { type: 'string', description: 'Registered bridge test thread UUID' } },
+      required: ['threadId'],
+    },
+  },
+  {
+    name: 'codex_handover_checkout_shared',
+    description: 'Check OUT a free thread onto the shared app-server: clears any archive flag, then resumes it there, claiming the writer so its turns can be started/steered/interrupted with the Route B tools. Registered bridge test threads only. Requires the shared endpoint to be running.',
+    inputSchema: {
+      type: 'object',
+      properties: { threadId: { type: 'string', description: 'Registered bridge test thread UUID' } },
+      required: ['threadId'],
+    },
+  },
+  {
     name: 'codex_get_thread_status',
     description: 'Cheap thread status on the Windows host: pipe-reported status/activeFlags plus rollout size and last timestamp (read-only).',
     inputSchema: {
@@ -153,6 +180,9 @@ const TOOL_TO_OP = {
   codex_start_turn: 'shared_start_turn',
   codex_steer_turn: 'shared_steer',
   codex_interrupt_turn: 'shared_interrupt',
+  codex_handover_checkin_desktop: 'handover_checkin_desktop',
+  codex_handover_checkin_shared: 'handover_checkin_shared',
+  codex_handover_checkout_shared: 'handover_checkout_shared',
 };
 
 // ---------- idempotency ledger (Milestone 4) ----------

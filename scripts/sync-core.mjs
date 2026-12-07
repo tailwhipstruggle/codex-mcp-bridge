@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const coreSrc = join(root, '..', 'codex-control-core', 'src');
 const dest = join(root, 'src', 'helper', 'core');
-const files = ['pipe-client.mjs', 'ws-client.mjs', 'rollout.mjs'];
+const files = ['pipe-client.mjs', 'ws-client.mjs', 'rollout.mjs', 'handover.mjs'];
 await mkdir(dest, { recursive: true });
 for (const f of files) {
   await copyFile(join(coreSrc, f), join(dest, f));
